@@ -1,0 +1,2688 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: ['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4.yaml']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The topmost frame whose file is in the repository —
+not a system library, not "[generated]", not "[exported header]". Name it
+as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 2007774
+
+**Summary:** Crash in [@ nsFrameLoader::CheckURILoad]
+
+**Component:** Core :: DOM: Core & HTML
+
+**Severity:** S3
+
+**Crash signature:** nsFrameLoader::CheckURILoad, nsFrameLoader::ReallyStartLoadingInternal
+
+## Stack trace
+```
+#0   nsFrameLoader::CheckURILoad(nsIURI*, nsIPrincipal*)
+      libxul.so
+#0   nsFrameLoader::ReallyStartLoadingInternal()
+      dom/base/nsFrameLoader.cpp:760
+#0   nsFrameLoader::ReallyStartLoading()
+      dom/base/nsFrameLoader.cpp:638
+#0   mozilla::dom::Document::MaybeInitializeFinalizeFrameLoaders()
+      dom/base/Document.cpp:10080
+#1   mozilla::detail::RunnableMethodArguments<>::apply<nsObserverService, void 
+(nsObserverService::*)()>(nsObserverService*, void (nsObserverService::*)())::{lambda(auto:1&&)#1}::operator()<>(&&) cons …
+      xpcom/threads/nsThreadUtils.h:1083
+#1   std::__invoke_impl<void, mozilla::detail::RunnableMethodArguments<>::apply<nsObserverService, void 
+(nsObserverService::*)()>(nsObserverService*, void (nsObserverService::*)())::{lambda(auto:1&&)# …
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/include/c++/10/bits/invoke.h:60
+#1   std::__invoke<mozilla::detail::RunnableMethodArguments<>::apply<nsObserverService, void 
+(nsObserverService::*)()>(nsObserverService*, void (nsObserverService::*)())::{lambda(auto:1&&)#1}, >(mozil …
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/include/c++/10/bits/invoke.h:95
+#1   
+_ZSt12__apply_implIZN7mozilla6detail23RunnableMethodArgumentsIJEE5applyI17nsObserverServiceMS5_FvvEEEDcPT_T0_EUlDpOT_E_RSt5
+tupleIJEETpTnmJEEDcOS8_OSA_St16integer_sequenceImJXspT1_EEE
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/include/c++/10/tuple:1740
+#1   std::apply<mozilla::detail::RunnableMethodArguments<>::apply<nsObserverService, void 
+(nsObserverService::*)()>(nsObserverService*, void (nsObserverService::*)())::{lambda(auto:1&&)#1}, std::tuple …
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/include/c++/10/tuple:1751
+#1   mozilla::detail::RunnableMethodArguments<>::apply<nsObserverService, void 
+(nsObserverService::*)()>(nsObserverService*, void (nsObserverService::*)())
+      xpcom/threads/nsThreadUtils.h:1081
+#1   mozilla::detail::RunnableMethodImpl<RefPtr<nsObserverService>, void (nsObserverService::*)(), true, 
+(mozilla::RunnableKind)0, >::Run()
+      xpcom/threads/nsThreadUtils.h:1132
+#2   nsContentUtils::RemoveScriptBlocker()
+      dom/base/nsContentUtils.cpp:6898
+#3   mozilla::dom::Document::EndUpdate()
+      dom/base/Document.cpp:8586
+#4   nsHtml5DocumentBuilder::EndDocUpdate()
+      parser/html/nsHtml5DocumentBuilder.h:77
+#4   nsHtml5AutoPauseUpdate::nsHtml5AutoPauseUpdate(nsHtml5DocumentBuilder*)
+      parser/html/nsHtml5AutoPauseUpdate.h:19
+#4   nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor*, nsIContent**, bool*, 
+bool*)::TreeOperationMatcher::operator()(opMicrotaskCheckpoint const&)
+      parser/html/nsHtml5TreeOperation.cpp:1294
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)45, opMicrotaskCheckpoint, 
+opShallowCloneInto>::match<nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor*, nsIContent**, bool …
+      mfbt/Variant.h:262
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)44, opEnableEncodingMenu, opMicrotaskCheckpoint, 
+opShallowCloneInto>::match<nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecuto …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)43, opStartLayout, opEnableEncodingMenu, 
+opMicrotaskCheckpoint, opShallowCloneInto>::match<nsHtml5TreeOperation::Perform(nsHtm …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)42, opAddLineNumberId, opStartLayout, 
+opEnableEncodingMenu, opMicrotaskCheckpoint, opShallowCloneInto>::match<nsHtml5TreeOpera …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)41, opAddErrorType, opAddLineNumberId, 
+opStartLayout, opEnableEncodingMenu, opMicrotaskCheckpoint, opShallowCloneInto>::match< …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)40, opAddViewSourceBase, opAddErrorType, 
+opAddLineNumberId, opStartLayout, opEnableEncodingMenu, opMicrotaskCheckpoint, opShal …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)39, opAddViewSourceHref, opAddViewSourceBase, 
+opAddErrorType, opAddLineNumberId, opStartLayout, opEnableEncodingMenu, opMicrot …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)38, opAddClass, opAddViewSourceHref, 
+opAddViewSourceBase, opAddErrorType, opAddLineNumberId, opStartLayout, opEnableEncodingMe …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)37, opMaybeComplainAboutDeepTree, opAddClass, 
+opAddViewSourceHref, opAddViewSourceBase, opAddErrorType, opAddLineNumberId, opS …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)36, opMaybeComplainAboutCharset, 
+opMaybeComplainAboutDeepTree, opAddClass, opAddViewSourceHref, opAddViewSourceBase, opAddErro …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)35, opSvgLoad, opMaybeComplainAboutCharset, 
+opMaybeComplainAboutDeepTree, opAddClass, opAddViewSourceHref, opAddViewSourceBase …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)34, opSetScriptLineAndColumnNumberAndFreeze, 
+opSvgLoad, opMaybeComplainAboutCharset, opMaybeComplainAboutDeepTree, opAddClass, …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)33, opSetStyleLineNumber, 
+opSetScriptLineAndColumnNumberAndFreeze, opSvgLoad, opMaybeComplainAboutCharset, opMaybeComplainAbou …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)32, opStreamEnded, opSetStyleLineNumber, 
+opSetScriptLineAndColumnNumberAndFreeze, opSvgLoad, opMaybeComplainAboutCharset, opMa …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)31, opMarkMalformedIfScript, opStreamEnded, 
+opSetStyleLineNumber, opSetScriptLineAndColumnNumberAndFreeze, opSvgLoad, opMaybeC …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)30, opProcessOfflineManifest, 
+opMarkMalformedIfScript, opStreamEnded, opSetStyleLineNumber, opSetScriptLineAndColumnNumberAndF …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)29, opUpdateStyleSheet, opProcessOfflineManifest,
+opMarkMalformedIfScript, opStreamEnded, opSetStyleLineNumber, opSetScriptLin …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)28, opCharsetSwitchTo, opUpdateStyleSheet, 
+opProcessOfflineManifest, opMarkMalformedIfScript, opStreamEnded, opSetStyleLineNum …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)27, opUpdateCharsetSource, opCharsetSwitchTo, 
+opUpdateStyleSheet, opProcessOfflineManifest, opMarkMalformedIfScript, opStreamE …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)26, opDoneCreatingElement, opUpdateCharsetSource,
+opCharsetSwitchTo, opUpdateStyleSheet, opProcessOfflineManifest, opMarkMalfo …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)25, opDoneAddingChildren, opDoneCreatingElement, 
+opUpdateCharsetSource, opCharsetSwitchTo, opUpdateStyleSheet, opProcessOfflin …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)24, opPreventScriptExecution, 
+opDoneAddingChildren, opDoneCreatingElement, opUpdateCharsetSource, opCharsetSwitchTo, opUpdateS …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)23, opRunScriptThatCannotDocumentWriteOrBlock, 
+opPreventScriptExecution, opDoneAddingChildren, opDoneCreatingElement, opUpdate …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)22, opRunScriptThatMayDocumentWriteOrBlock, 
+opRunScriptThatCannotDocumentWriteOrBlock, opPreventScriptExecution, opDoneAddingC …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)21, opMarkAsBroken, 
+opRunScriptThatMayDocumentWriteOrBlock, opRunScriptThatCannotDocumentWriteOrBlock, opPreventScriptExecutio …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)20, opGetFosterParent, opMarkAsBroken, 
+opRunScriptThatMayDocumentWriteOrBlock, opRunScriptThatCannotDocumentWriteOrBlock, opPr …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)19, opGetShadowRootFromHost, opGetFosterParent, 
+opMarkAsBroken, opRunScriptThatMayDocumentWriteOrBlock, opRunScriptThatCannotD …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)18, opSetDocumentFragmentForTemplate, 
+opGetShadowRootFromHost, opGetFosterParent, opMarkAsBroken, opRunScriptThatMayDocumentWr …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)17, opGetDocumentFragmentForTemplate, 
+opSetDocumentFragmentForTemplate, opGetShadowRootFromHost, opGetFosterParent, opMarkAsBr …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)16, opAppendDoctypeToDocument, 
+opGetDocumentFragmentForTemplate, opSetDocumentFragmentForTemplate, opGetShadowRootFromHost, op …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)15, opAppendCommentToDocument, 
+opAppendDoctypeToDocument, opGetDocumentFragmentForTemplate, opSetDocumentFragmentForTemplate,  …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)14, opAppendComment, opAppendCommentToDocument, 
+opAppendDoctypeToDocument, opGetDocumentFragmentForTemplate, opSetDocumentFrag …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)13, opFosterParentText, opAppendComment, 
+opAppendCommentToDocument, opAppendDoctypeToDocument, opGetDocumentFragmentForTemplat …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)12, opAppendText, opFosterParentText, 
+opAppendComment, opAppendCommentToDocument, opAppendDoctypeToDocument, opGetDocumentFrag …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)11, opSetFormElement, opAppendText, 
+opFosterParentText, opAppendComment, opAppendCommentToDocument, opAppendDoctypeToDocument, …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)10, opCreateMathMLElement, opSetFormElement, 
+opAppendText, opFosterParentText, opAppendComment, opAppendCommentToDocument, opA …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)9, opCreateSVGElement, opCreateMathMLElement, 
+opSetFormElement, opAppendText, opFosterParentText, opAppendComment, opAppendCom …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)8, opCreateHTMLElement, opCreateSVGElement, 
+opCreateMathMLElement, opSetFormElement, opAppendText, opFosterParentText, opAppen …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)7, nsHtml5DocumentMode, opCreateHTMLElement, 
+opCreateSVGElement, opCreateMathMLElement, opSetFormElement, opAppendText, opFost …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)6, opAddAttributes, nsHtml5DocumentMode, 
+opCreateHTMLElement, opCreateSVGElement, opCreateMathMLElement, opSetFormElement, opA …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)5, opAppendToDocument, opAddAttributes, 
+nsHtml5DocumentMode, opCreateHTMLElement, opCreateSVGElement, opCreateMathMLElement, o …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)4, opFosterParent, opAppendToDocument, 
+opAddAttributes, nsHtml5DocumentMode, opCreateHTMLElement, opCreateSVGElement, opCreate …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)3, opAppendChildrenToNewParent, opFosterParent, 
+opAppendToDocument, opAddAttributes, nsHtml5DocumentMode, opCreateHTMLElement, …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)2, opDetach, opAppendChildrenToNewParent, 
+opFosterParent, opAppendToDocument, opAddAttributes, nsHtml5DocumentMode, opCreateHT …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)1, opAppend, opDetach, 
+opAppendChildrenToNewParent, opFosterParent, opAppendToDocument, opAddAttributes, nsHtml5DocumentMode,  …
+      mfbt/Variant.h:275
+#4   mozilla::detail::VariantImplementation<unsigned char, (unsigned long)0, uninitialized, opAppend, opDetach, 
+opAppendChildrenToNewParent, opFosterParent, opAppendToDocument, opAddAttributes, nsHtml …
+      mfbt/Variant.h:275
+#4   mozilla::Variant<uninitialized, opAppend, opDetach, opAppendChildrenToNewParent, opFosterParent, opAppendToDocument, 
+opAddAttributes, nsHtml5DocumentMode, opCreateHTMLElement, opCreateSVGElement, …
+      mfbt/Variant.h:855
+#4   nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor*, nsIContent**, bool*, bool*)
+      parser/html/nsHtml5TreeOperation.cpp:1305
+#4   nsHtml5TreeOpExecutor::RunFlushLoop()
+      parser/html/nsHtml5TreeOpExecutor.cpp:663
+#5   nsHtml5ExecutorReflusher::Run()
+      parser/html/nsHtml5TreeOpExecutor.cpp:83
+#6   mozilla::RunnableTask::Run()
+      xpcom/threads/TaskController.cpp:705
+#6   mozilla::TaskController::RunTask(mozilla::Task*)
+      xpcom/threads/TaskController.cpp:196
+#6   mozilla::TaskController::DoExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> 
+const&)
+      xpcom/threads/TaskController.cpp:1325
+#6   mozilla::TaskController::ExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> const&)
+      xpcom/threads/TaskController.cpp:1148
+#7   mozilla::TaskController::ProcessPendingMTTask(bool)
+      xpcom/threads/TaskController.cpp:641
+#7   mozilla::TaskController::TaskController()::$_0::operator()() const
+      xpcom/threads/TaskController.cpp:333
+#7   mozilla::detail::RunnableFunction<mozilla::TaskController::TaskController()::$_0>::Run()
+      xpcom/threads/nsThreadUtils.h:549
+#7   nsThread::ProcessNextEvent(bool, bool*)
+      xpcom/threads/nsThread.cpp:1164
+#7   NS_ProcessNextEvent(nsIThread*, bool)
+      xpcom/threads/nsThreadUtils.cpp:461
+#8   mozilla::ipc::MessagePump::Run(base::MessagePump::Delegate*)
+      ipc/glue/MessagePump.cpp:85
+#9   MessageLoop::RunInternal()
+      ipc/chromium/src/base/message_loop.cc:368
+#9   MessageLoop::RunHandler()
+      ipc/chromium/src/base/message_loop.cc:361
+#9   MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:343
+#9   nsBaseAppShell::Run()
+      widget/nsBaseAppShell.cpp:152
+#10  nsAppShell::Run()
+      widget/gtk/nsAppShell.cpp:555
+#11  XRE_RunAppShell()
+      toolkit/xre/nsEmbedFunctions.cpp:656
+#11  mozilla::ipc::MessagePumpForChildProcess::Run(base::MessagePump::Delegate*)
+      ipc/glue/MessagePump.cpp:235
+#12  MessageLoop::RunInternal()
+      ipc/chromium/src/base/message_loop.cc:368
+#12  MessageLoop::RunHandler()
+      ipc/chromium/src/base/message_loop.cc:361
+#12  MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:343
+#12  XRE_InitChildProcess(int, char**, XREChildData const*)
+      toolkit/xre/nsEmbedFunctions.cpp:594
+#12  mozilla::BootstrapImpl::XRE_InitChildProcess(int, char**, XREChildData const*)
+      toolkit/xre/Bootstrap.cpp:60
+#13  main
+      browser/app/nsBrowserApp.cpp:465
+#15  RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode::SetRight(RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode)
+      memory/build/RedBlackTree.h:172
+#15  RedBlackTree<arena_t, ArenaTreeTrait>::RotateRight(RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode)
+      memory/build/RedBlackTree.h:567
+#17  <.plt ELF section in libmozsandbox.so>
+      libmozsandbox.so
+#19  RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode::SetRight(RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode)
+      memory/build/RedBlackTree.h:172
+#19  RedBlackTree<arena_t, ArenaTreeTrait>::RotateRight(RedBlackTree<arena_t, ArenaTreeTrait>::TreeNode)
+      memory/build/RedBlackTree.h:567
+#20  _start
+      firefox-bin
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+
+Begin by reading the source line named by the topmost in-repository frame
+of the crash report. Do not write your plan file yet.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '730,790p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   730        mRemoteBrowser->LoadURL(loadState);
+   731      }
+   732  
+   733      if (!mRemoteBrowserShown) {
+   734        // This can fail if it's too early to show the frame, we will retry later.
+   735        (void)ShowRemoteFrame(
+   736            /* aFrame = */ do_QueryFrame(GetPrimaryFrameOfOwningContent()));
+   737      }
+   738  
+   739      return NS_OK;
+   740    }
+   741  
+   742    nsresult rv = MaybeCreateDocShell();
+   743    if (NS_FAILED(rv)) {
+   744      return rv;
+   745    }
+   746    MOZ_ASSERT(GetDocShell(),
+   747               "MaybeCreateDocShell succeeded with a null docShell");
+   748  
+   749    // If we have a pending switch, just resume our load.
+   750    if (mPendingSwitchID) {
+   751      bool tmpState = mNeedsAsyncDestroy;
+   752      mNeedsAsyncDestroy = true;
+   753      rv = GetDocShell()->ResumeRedirectedLoad(mPendingSwitchID, -1);
+   754      mNeedsAsyncDestroy = tmpState;
+   755      mPendingSwitchID = 0;
+   756      return rv;
+   757    }
+   758  
+   759    // Just to be safe, recheck uri.
+   760    rv = CheckURILoad(mURIToLoad, mTriggeringPrincipal);
+   761    NS_ENSURE_SUCCESS(rv, rv);
+   762  
+   763    mLoadingOriginalSrc = false;
+   764    mShouldCheckForRecursion = false;
+   765  
+   766    // Kick off the load...
+   767    bool tmpState = mNeedsAsyncDestroy;
+   768    // Sync destroy should be possible from the sync about:blank load event
+   769    mNeedsAsyncDestroy = !NS_IsAboutBlankAllowQueryAndFragment(mURIToLoad);
+   770  
+   771    RefPtr<nsDocShell> docShell = GetDocShell();
+   772    rv = docShell->LoadURI(loadState, false);
+   773    mNeedsAsyncDestroy = tmpState;
+   774    mURIToLoad = nullptr;
+   775    NS_ENSURE_SUCCESS(rv, rv);
+   776  
+   777    return NS_OK;
+   778  }
+   779  
+   780  nsresult nsFrameLoader::CheckURILoad(nsIURI* aURI,
+   781                                       nsIPrincipal* aTriggeringPrincipal) {
+   782    // Check for security.  The fun part is trying to figure out what principals
+   783    // to use.  The way I figure it, if we're doing a LoadFrame() accidentally
+   784    // (eg someone created a frame/iframe node, we're being parsed, XUL iframes
+   785    // are being reframed, etc.) then we definitely want to use the node
+   786    // principal of mOwnerContent for security checks.  If, on the other hand,
+   787    // someone's setting the src on our owner content, or created it via script,
+   788    // or whatever, then they can clearly access it... and we should still use
+   789    // the principal of mOwnerContent.  I don't think that leads to privilege
+   790    // escalation, and it's reasonably guaranteed to not lead to XSS issues
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '790,900p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   790    // escalation, and it's reasonably guaranteed to not lead to XSS issues
+   791    // (since caller can already access mOwnerContent in this case).  So just use
+   792    // the principal of mOwnerContent no matter what.  If script wants to run
+   793    // things with its own permissions, which differ from those of mOwnerContent
+   794    // (which means the script is privileged in some way) it should set
+   795    // window.location instead.
+   796    nsIScriptSecurityManager* secMan = nsContentUtils::GetSecurityManager();
+   797  
+   798    // Get our principal
+   799    nsIPrincipal* principal =
+   800        (aTriggeringPrincipal ? aTriggeringPrincipal
+   801                              : mOwnerContent->NodePrincipal());
+   802  
+   803    // Check if we are allowed to load absURL
+   804    nsresult rv = secMan->CheckLoadURIWithPrincipal(
+   805        principal, aURI, nsIScriptSecurityManager::STANDARD,
+   806        mOwnerContent->OwnerDoc()->InnerWindowID());
+   807    if (NS_FAILED(rv)) {
+   808      return rv;  // We're not
+   809    }
+   810  
+   811    // Bail out if this is an infinite recursion scenario
+   812    if (IsRemoteFrame()) {
+   813      return NS_OK;
+   814    }
+   815    return CheckForRecursiveLoad(aURI);
+   816  }
+   817  
+   818  nsDocShell* nsFrameLoader::GetDocShell(ErrorResult& aRv) {
+   819    if (IsRemoteFrame()) {
+   820      return nullptr;
+   821    }
+   822  
+   823    // If we have an owner, make sure we have a docshell and return
+   824    // that. If not, we're most likely in the middle of being torn down,
+   825    // then we just return null.
+   826    if (mOwnerContent) {
+   827      nsresult rv = MaybeCreateDocShell();
+   828      if (NS_FAILED(rv)) {
+   829        aRv.Throw(rv);
+   830        return nullptr;
+   831      }
+   832      MOZ_ASSERT(GetDocShell(),
+   833                 "MaybeCreateDocShell succeeded, but null docShell");
+   834    }
+   835  
+   836    return GetDocShell();
+   837  }
+   838  
+   839  static void SetTreeOwnerAndChromeEventHandlerOnDocshellTree(
+   840      nsIDocShellTreeItem* aItem, nsIDocShellTreeOwner* aOwner,
+   841      EventTarget* aHandler) {
+   842    MOZ_ASSERT(aItem, "Must have item");
+   843  
+   844    aItem->SetTreeOwner(aOwner);
+   845  
+   846    int32_t childCount = 0;
+   847    aItem->GetInProcessChildCount(&childCount);
+   848    for (int32_t i = 0; i < childCount; ++i) {
+   849      nsCOMPtr<nsIDocShellTreeItem> item;
+   850      aItem->GetInProcessChildAt(i, getter_AddRefs(item));
+   851      if (aHandler) {
+   852        nsCOMPtr<nsIDocShell> shell(do_QueryInterface(item));
+   853        shell->SetChromeEventHandler(aHandler);
+   854      }
+   855      SetTreeOwnerAndChromeEventHandlerOnDocshellTree(item, aOwner, aHandler);
+   856    }
+   857  }
+   858  
+   859  #if defined(MOZ_DIAGNOSTIC_ASSERT_ENABLED)
+   860  static bool CheckDocShellType(mozilla::dom::Element* aOwnerContent,
+   861                                nsIDocShellTreeItem* aDocShell, nsAtom* aAtom) {
+   862    bool isContent = aOwnerContent->AttrValueIs(kNameSpaceID_None, aAtom,
+   863                                                nsGkAtoms::content, eIgnoreCase);
+   864  
+   865    if (isContent) {
+   866      return aDocShell->ItemType() == nsIDocShellTreeItem::typeContent;
+   867    }
+   868  
+   869    nsCOMPtr<nsIDocShellTreeItem> parent;
+   870    aDocShell->GetInProcessParent(getter_AddRefs(parent));
+   871  
+   872    return parent && parent->ItemType() == aDocShell->ItemType();
+   873  }
+   874  #endif  // defined(MOZ_DIAGNOSTIC_ASSERT_ENABLED)
+   875  
+   876  /**
+   877   * Hook up a given TreeItem to its tree owner. aItem's type must have already
+   878   * been set, and it should already be part of the DocShellTree.
+   879   * @param aItem the treeitem we're working with
+   880   * @param aTreeOwner the relevant treeowner; might be null
+   881   */
+   882  void nsFrameLoader::AddTreeItemToTreeOwner(nsIDocShellTreeItem* aItem,
+   883                                             nsIDocShellTreeOwner* aOwner) {
+   884    MOZ_ASSERT(aItem, "Must have docshell treeitem");
+   885    MOZ_ASSERT(mOwnerContent, "Must have owning content");
+   886  
+   887    MOZ_DIAGNOSTIC_ASSERT(
+   888        CheckDocShellType(mOwnerContent, aItem, TypeAttrName(mOwnerContent)),
+   889        "Correct ItemType should be set when creating BrowsingContext");
+   890  
+   891    if (mIsTopLevelContent) {
+   892      bool is_primary = mOwnerContent->AttrValueIs(
+   893          kNameSpaceID_None, nsGkAtoms::primary, nsGkAtoms::_true, eIgnoreCase);
+   894      if (aOwner) {
+   895        mOwnerContent->AddMutationObserver(this);
+   896        mObservingOwnerContent = true;
+   897        aOwner->ContentShellAdded(aItem, is_primary);
+   898      }
+   899    }
+   900  }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '600,670p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   600    if (NS_FAILED(rv)) {
+   601      mURIToLoad = nullptr;
+   602      mTriggeringPrincipal = nullptr;
+   603      mPolicyContainer = nullptr;
+   604    }
+   605    return rv;
+   606  }
+   607  
+   608  void nsFrameLoader::ResumeLoad(uint64_t aPendingSwitchID) {
+   609    Document* doc = mOwnerContent->OwnerDoc();
+   610    if (doc->IsStaticDocument()) {
+   611      // Static doc shouldn't load sub-documents.
+   612      return;
+   613    }
+   614  
+   615    if (NS_WARN_IF(mDestroyCalled || !mOwnerContent)) {
+   616      FireErrorEvent();
+   617      return;
+   618    }
+   619  
+   620    mLoadingOriginalSrc = false;
+   621    mShouldCheckForRecursion = false;
+   622    mURIToLoad = nullptr;
+   623    mPendingSwitchID = aPendingSwitchID;
+   624    mTriggeringPrincipal = mOwnerContent->NodePrincipal();
+   625    mPolicyContainer = mOwnerContent->GetPolicyContainer();
+   626  
+   627    nsresult rv = doc->InitializeFrameLoader(this);
+   628    if (NS_FAILED(rv)) {
+   629      mPendingSwitchID = 0;
+   630      mTriggeringPrincipal = nullptr;
+   631      mPolicyContainer = nullptr;
+   632  
+   633      FireErrorEvent();
+   634    }
+   635  }
+   636  
+   637  nsresult nsFrameLoader::ReallyStartLoading() {
+   638    nsresult rv = ReallyStartLoadingInternal();
+   639    if (NS_FAILED(rv)) {
+   640      FireErrorEvent();
+   641    }
+   642  
+   643    return rv;
+   644  }
+   645  
+   646  nsresult nsFrameLoader::ReallyStartLoadingInternal() {
+   647    NS_ENSURE_STATE((mURIToLoad || mPendingSwitchID) && mOwnerContent &&
+   648                    mOwnerContent->IsInComposedDoc());
+   649  
+   650    AUTO_PROFILER_LABEL("nsFrameLoader::ReallyStartLoadingInternal", OTHER);
+   651    RefPtr<nsDocShellLoadState> loadState;
+   652    if (!mPendingSwitchID) {
+   653      loadState = new nsDocShellLoadState(mURIToLoad);
+   654      loadState->SetOriginalFrameSrc(mLoadingOriginalSrc);
+   655      loadState->SetShouldCheckForRecursion(mShouldCheckForRecursion);
+   656  
+   657      // The triggering principal could be null if the frame is loaded other
+   658      // than the src attribute, for example, the frame is sandboxed. In that
+   659      // case we use the principal of the owner content, which is needed to
+   660      // prevent XSS attaches on documents loaded in subframes.
+   661      if (mTriggeringPrincipal) {
+   662        loadState->SetTriggeringPrincipal(mTriggeringPrincipal);
+   663      } else {
+   664        loadState->SetTriggeringPrincipal(mOwnerContent->NodePrincipal());
+   665      }
+   666  
+   667      // If we have an explicit policyContainer, we set it. If not, we only query
+   668      // it from the document in case there was no explicit triggeringPrincipal.
+   669      // Otherwise it's possible that the original triggeringPrincipal did not
+   670      // have a policyContainer which causes the policyContainer on the Principal
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '670,740p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   670      // have a policyContainer which causes the policyContainer on the Principal
+   671      // and explicit policyContainer to be out of sync.
+   672      if (mPolicyContainer) {
+   673        loadState->SetPolicyContainer(mPolicyContainer);
+   674      } else if (!mTriggeringPrincipal) {
+   675        nsCOMPtr<nsIPolicyContainer> policyContainer =
+   676            mOwnerContent->GetPolicyContainer();
+   677        loadState->SetPolicyContainer(policyContainer);
+   678      }
+   679  
+   680      nsAutoString srcdoc;
+   681      bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
+   682                      mOwnerContent->GetAttr(nsGkAtoms::srcdoc, srcdoc);
+   683  
+   684      if (isSrcdoc) {
+   685        loadState->SetSrcdocData(srcdoc);
+   686        loadState->SetBaseURI(mOwnerContent->GetBaseURI());
+   687      }
+   688  
+   689      auto referrerInfo = MakeRefPtr<ReferrerInfo>(
+   690          *mOwnerContent, GetLazyLoadFrameResumptionState().mReferrerPolicy);
+   691      loadState->SetReferrerInfo(referrerInfo);
+   692  
+   693      loadState->SetIsFromProcessingFrameAttributes();
+   694  
+   695      // Default flags:
+   696      int32_t flags = nsIWebNavigation::LOAD_FLAGS_NONE;
+   697      loadState->SetLoadFlags(flags);
+   698  
+   699      loadState->SetFirstParty(false);
+   700  
+   701      Document* ownerDoc = mOwnerContent->OwnerDoc();
+   702      if (ownerDoc) {
+   703        loadState->SetTriggeringStorageAccess(ownerDoc->UsingStorageAccess());
+   704        loadState->SetTriggeringWindowId(ownerDoc->InnerWindowID());
+   705        loadState->SetTriggeringClassificationFlags(
+   706            ownerDoc->GetScriptTrackingFlags());
+   707      }
+   708  
+   709      // If we're loading the default about:blank document in a <browser> element,
+   710      // prevent the load from causing a process switch by explicitly overriding
+   711      // remote type selection.
+   712      if (mPendingBrowsingContext->IsTopContent() &&
+   713          mOwnerContent->IsXULElement(nsGkAtoms::browser) &&
+   714          NS_IsAboutBlank(mURIToLoad) &&
+   715          loadState->TriggeringPrincipal()->IsSystemPrincipal()) {
+   716        loadState->SetRemoteTypeOverride(mRemoteType);
+   717      }
+   718    }
+   719  
+   720    if (IsRemoteFrame()) {
+   721      if (!EnsureRemoteBrowser()) {
+   722        NS_WARNING("Couldn't create child process for iframe.");
+   723        return NS_ERROR_FAILURE;
+   724      }
+   725  
+   726      if (mPendingSwitchID) {
+   727        mRemoteBrowser->ResumeLoad(mPendingSwitchID);
+   728        mPendingSwitchID = 0;
+   729      } else {
+   730        mRemoteBrowser->LoadURL(loadState);
+   731      }
+   732  
+   733      if (!mRemoteBrowserShown) {
+   734        // This can fail if it's too early to show the frame, we will retry later.
+   735        (void)ShowRemoteFrame(
+   736            /* aFrame = */ do_QueryFrame(GetPrimaryFrameOfOwningContent()));
+   737      }
+   738  
+   739      return NS_OK;
+   740    }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+sed -n '10060,10100p' dom/base/Document.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+void Document::SetPrototypeDocument(nsXULPrototypeDocument* aPrototype) {
+  mPrototypeDocument = aPrototype;
+  mSynchronousDOMContentLoaded = true;
+}
+
+nsIPermissionDelegateHandler* Document::PermDelegateHandler() {
+  return GetPermissionDelegateHandler();
+}
+
+Document* Document::RequestExternalResource(
+    nsIURI* aURI, nsIReferrerInfo* aReferrerInfo, nsINode* aRequestingNode,
+    ExternalResourceLoad** aPendingLoad) {
+  MOZ_ASSERT(aURI, "Must have a URI");
+  MOZ_ASSERT(aRequestingNode, "Must have a node");
+  MOZ_ASSERT(aReferrerInfo, "Must have a referrerInfo");
+  if (mDisplayDocument) {
+    return mDisplayDocument->RequestExternalResource(
+        aURI, aReferrerInfo, aRequestingNode, aPendingLoad);
+  }
+
+  return mExternalResourceMap.RequestResource(
+      aURI, aReferrerInfo, aRequestingNode, this, aPendingLoad);
+}
+
+void Document::EnumerateExternalResources(SubDocEnumFunc aCallback) const {
+  mExternalResourceMap.EnumerateResources(aCallback);
+}
+
+SMILAnimationController* Document::GetAnimationController() {
+  // We create the animation controller lazily because most documents won't want
+  // one and only SVG documents and the like will call this
+  if (mAnimationController) return mAnimationController;
+  // Refuse to create an Animation Controller for data documents.
+  if (mLoadedAsData) {
+    return nullptr;
+  }
+
+  mAnimationController = new SMILAnimationController(this);
+
+  // If there's a presContext then check the animation mode and pause if
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/Document.cpp | sed -n '10060,10110p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+ 10060  
+ 10061  void Document::SetPrototypeDocument(nsXULPrototypeDocument* aPrototype) {
+ 10062    mPrototypeDocument = aPrototype;
+ 10063    mSynchronousDOMContentLoaded = true;
+ 10064  }
+ 10065  
+ 10066  nsIPermissionDelegateHandler* Document::PermDelegateHandler() {
+ 10067    return GetPermissionDelegateHandler();
+ 10068  }
+ 10069  
+ 10070  Document* Document::RequestExternalResource(
+ 10071      nsIURI* aURI, nsIReferrerInfo* aReferrerInfo, nsINode* aRequestingNode,
+ 10072      ExternalResourceLoad** aPendingLoad) {
+ 10073    MOZ_ASSERT(aURI, "Must have a URI");
+ 10074    MOZ_ASSERT(aRequestingNode, "Must have a node");
+ 10075    MOZ_ASSERT(aReferrerInfo, "Must have a referrerInfo");
+ 10076    if (mDisplayDocument) {
+ 10077      return mDisplayDocument->RequestExternalResource(
+ 10078          aURI, aReferrerInfo, aRequestingNode, aPendingLoad);
+ 10079    }
+ 10080  
+ 10081    return mExternalResourceMap.RequestResource(
+ 10082        aURI, aReferrerInfo, aRequestingNode, this, aPendingLoad);
+ 10083  }
+ 10084  
+ 10085  void Document::EnumerateExternalResources(SubDocEnumFunc aCallback) const {
+ 10086    mExternalResourceMap.EnumerateResources(aCallback);
+ 10087  }
+ 10088  
+ 10089  SMILAnimationController* Document::GetAnimationController() {
+ 10090    // We create the animation controller lazily because most documents won't want
+ 10091    // one and only SVG documents and the like will call this
+ 10092    if (mAnimationController) return mAnimationController;
+ 10093    // Refuse to create an Animation Controller for data documents.
+ 10094    if (mLoadedAsData) {
+ 10095      return nullptr;
+ 10096    }
+ 10097  
+ 10098    mAnimationController = new SMILAnimationController(this);
+ 10099  
+ 10100    // If there's a presContext then check the animation mode and pause if
+ 10101    // necessary.
+ 10102    nsPresContext* context = GetPresContext();
+ 10103    if (mAnimationController && context &&
+ 10104        context->ImageAnimationMode() == imgIContainer::kDontAnimMode) {
+ 10105      mAnimationController->Pause(SMILTimeContainer::PauseType::UserPref);
+ 10106    }
+ 10107  
+ 10108    // If we're hidden (or being hidden), notify the newly-created animation
+ 10109    // controller. (Skip this check for SVG-as-an-image documents, though,
+ 10110    // because they don't get OnPageShow / OnPageHide calls).
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "MaybeInitializeFinalizeFrameLoaders" -n dom/base/Document.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+9981:        NewRunnableMethod("Document::MaybeInitializeFinalizeFrameLoaders", this,
+9982:                          &Document::MaybeInitializeFinalizeFrameLoaders);
+10000:        NewRunnableMethod("Document::MaybeInitializeFinalizeFrameLoaders", this,
+10001:                          &Document::MaybeInitializeFinalizeFrameLoaders);
+10008:void Document::MaybeInitializeFinalizeFrameLoaders() {
+10022:          "Document::MaybeInitializeFinalizeFrameLoaders", this,
+10023:          &Document::MaybeInitializeFinalizeFrameLoaders);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/Document.cpp | sed -n '10000,10040p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+ 10000          NewRunnableMethod("Document::MaybeInitializeFinalizeFrameLoaders", this,
+ 10001                            &Document::MaybeInitializeFinalizeFrameLoaders);
+ 10002      NS_ENSURE_TRUE(mFrameLoaderRunner, NS_ERROR_OUT_OF_MEMORY);
+ 10003      nsContentUtils::AddScriptRunner(mFrameLoaderRunner);
+ 10004    }
+ 10005    return NS_OK;
+ 10006  }
+ 10007  
+ 10008  void Document::MaybeInitializeFinalizeFrameLoaders() {
+ 10009    if (mDelayFrameLoaderInitialization) {
+ 10010      // This method will be recalled when !mDelayFrameLoaderInitialization.
+ 10011      mFrameLoaderRunner = nullptr;
+ 10012      return;
+ 10013    }
+ 10014  
+ 10015    // We're not in an update, but it is not safe to run scripts, so
+ 10016    // postpone frameloader initialization and finalization.
+ 10017    if (!nsContentUtils::IsSafeToRunScript()) {
+ 10018      if (!mInDestructor && !mFrameLoaderRunner &&
+ 10019          (mInitializableFrameLoaders.Length() ||
+ 10020           mFrameLoaderFinalizers.Length())) {
+ 10021        mFrameLoaderRunner = NewRunnableMethod(
+ 10022            "Document::MaybeInitializeFinalizeFrameLoaders", this,
+ 10023            &Document::MaybeInitializeFinalizeFrameLoaders);
+ 10024        nsContentUtils::AddScriptRunner(mFrameLoaderRunner);
+ 10025      }
+ 10026      return;
+ 10027    }
+ 10028    mFrameLoaderRunner = nullptr;
+ 10029  
+ 10030    // Don't use a temporary array for mInitializableFrameLoaders, because
+ 10031    // loading a frame may cause some other frameloader to be removed from the
+ 10032    // array. But be careful to keep the loader alive when starting the load!
+ 10033    while (mInitializableFrameLoaders.Length()) {
+ 10034      RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+ 10035      mInitializableFrameLoaders.RemoveElementAt(0);
+ 10036      MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");
+ 10037      loader->ReallyStartLoading();
+ 10038    }
+ 10039  
+ 10040    uint32_t length = mFrameLoaderFinalizers.Length();
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '740,820p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   740    }
+   741  
+   742    nsresult rv = MaybeCreateDocShell();
+   743    if (NS_FAILED(rv)) {
+   744      return rv;
+   745    }
+   746    MOZ_ASSERT(GetDocShell(),
+   747               "MaybeCreateDocShell succeeded with a null docShell");
+   748  
+   749    // If we have a pending switch, just resume our load.
+   750    if (mPendingSwitchID) {
+   751      bool tmpState = mNeedsAsyncDestroy;
+   752      mNeedsAsyncDestroy = true;
+   753      rv = GetDocShell()->ResumeRedirectedLoad(mPendingSwitchID, -1);
+   754      mNeedsAsyncDestroy = tmpState;
+   755      mPendingSwitchID = 0;
+   756      return rv;
+   757    }
+   758  
+   759    // Just to be safe, recheck uri.
+   760    rv = CheckURILoad(mURIToLoad, mTriggeringPrincipal);
+   761    NS_ENSURE_SUCCESS(rv, rv);
+   762  
+   763    mLoadingOriginalSrc = false;
+   764    mShouldCheckForRecursion = false;
+   765  
+   766    // Kick off the load...
+   767    bool tmpState = mNeedsAsyncDestroy;
+   768    // Sync destroy should be possible from the sync about:blank load event
+   769    mNeedsAsyncDestroy = !NS_IsAboutBlankAllowQueryAndFragment(mURIToLoad);
+   770  
+   771    RefPtr<nsDocShell> docShell = GetDocShell();
+   772    rv = docShell->LoadURI(loadState, false);
+   773    mNeedsAsyncDestroy = tmpState;
+   774    mURIToLoad = nullptr;
+   775    NS_ENSURE_SUCCESS(rv, rv);
+   776  
+   777    return NS_OK;
+   778  }
+   779  
+   780  nsresult nsFrameLoader::CheckURILoad(nsIURI* aURI,
+   781                                       nsIPrincipal* aTriggeringPrincipal) {
+   782    // Check for security.  The fun part is trying to figure out what principals
+   783    // to use.  The way I figure it, if we're doing a LoadFrame() accidentally
+   784    // (eg someone created a frame/iframe node, we're being parsed, XUL iframes
+   785    // are being reframed, etc.) then we definitely want to use the node
+   786    // principal of mOwnerContent for security checks.  If, on the other hand,
+   787    // someone's setting the src on our owner content, or created it via script,
+   788    // or whatever, then they can clearly access it... and we should still use
+   789    // the principal of mOwnerContent.  I don't think that leads to privilege
+   790    // escalation, and it's reasonably guaranteed to not lead to XSS issues
+   791    // (since caller can already access mOwnerContent in this case).  So just use
+   792    // the principal of mOwnerContent no matter what.  If script wants to run
+   793    // things with its own permissions, which differ from those of mOwnerContent
+   794    // (which means the script is privileged in some way) it should set
+   795    // window.location instead.
+   796    nsIScriptSecurityManager* secMan = nsContentUtils::GetSecurityManager();
+   797  
+   798    // Get our principal
+   799    nsIPrincipal* principal =
+   800        (aTriggeringPrincipal ? aTriggeringPrincipal
+   801                              : mOwnerContent->NodePrincipal());
+   802  
+   803    // Check if we are allowed to load absURL
+   804    nsresult rv = secMan->CheckLoadURIWithPrincipal(
+   805        principal, aURI, nsIScriptSecurityManager::STANDARD,
+   806        mOwnerContent->OwnerDoc()->InnerWindowID());
+   807    if (NS_FAILED(rv)) {
+   808      return rv;  // We're not
+   809    }
+   810  
+   811    // Bail out if this is an infinite recursion scenario
+   812    if (IsRemoteFrame()) {
+   813      return NS_OK;
+   814    }
+   815    return CheckForRecursiveLoad(aURI);
+   816  }
+   817  
+   818  nsDocShell* nsFrameLoader::GetDocShell(ErrorResult& aRv) {
+   819    if (IsRemoteFrame()) {
+   820      return nullptr;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+rg -n "InitializeFrameLoader\(" dom/base/Document.cpp dom/base/nsFrameLoader.cpp
+```
+
+Tool:
+<returncode>
+127
+<output>
+/bin/sh: 2: rg: not found
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "InitializeFrameLoader(" -n dom/base/Document.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+9967:nsresult Document::InitializeFrameLoader(nsFrameLoader* aLoader) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/Document.cpp | sed -n '9967,10010p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  9967  nsresult Document::InitializeFrameLoader(nsFrameLoader* aLoader) {
+  9968    mInitializableFrameLoaders.RemoveElement(aLoader);
+  9969    // Don't even try to initialize.
+  9970    if (mInDestructor) {
+  9971      NS_WARNING(
+  9972          "Trying to initialize a frame loader while"
+  9973          "document is being deleted");
+  9974      return NS_ERROR_FAILURE;
+  9975    }
+  9976  
+  9977    MOZ_RELEASE_ASSERT(aLoader, "Loader to initialize must not be null");
+  9978    mInitializableFrameLoaders.AppendElement(aLoader);
+  9979    if (!mFrameLoaderRunner) {
+  9980      mFrameLoaderRunner =
+  9981          NewRunnableMethod("Document::MaybeInitializeFinalizeFrameLoaders", this,
+  9982                            &Document::MaybeInitializeFinalizeFrameLoaders);
+  9983      NS_ENSURE_TRUE(mFrameLoaderRunner, NS_ERROR_OUT_OF_MEMORY);
+  9984      nsContentUtils::AddScriptRunner(mFrameLoaderRunner);
+  9985    }
+  9986    return NS_OK;
+  9987  }
+  9988  
+  9989  nsresult Document::FinalizeFrameLoader(nsFrameLoader* aLoader,
+  9990                                         nsIRunnable* aFinalizer) {
+  9991    mInitializableFrameLoaders.RemoveElement(aLoader);
+  9992    if (mInDestructor) {
+  9993      return NS_ERROR_FAILURE;
+  9994    }
+  9995  
+  9996    LogRunnable::LogDispatch(aFinalizer);
+  9997    mFrameLoaderFinalizers.AppendElement(aFinalizer);
+  9998    if (!mFrameLoaderRunner) {
+  9999      mFrameLoaderRunner =
+ 10000          NewRunnableMethod("Document::MaybeInitializeFinalizeFrameLoaders", this,
+ 10001                            &Document::MaybeInitializeFinalizeFrameLoaders);
+ 10002      NS_ENSURE_TRUE(mFrameLoaderRunner, NS_ERROR_OUT_OF_MEMORY);
+ 10003      nsContentUtils::AddScriptRunner(mFrameLoaderRunner);
+ 10004    }
+ 10005    return NS_OK;
+ 10006  }
+ 10007  
+ 10008  void Document::MaybeInitializeFinalizeFrameLoaders() {
+ 10009    if (mDelayFrameLoaderInitialization) {
+ 10010      // This method will be recalled when !mDelayFrameLoaderInitialization.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "mOwnerContent" -n dom/base/nsFrameLoader.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+169:      mOwnerContent(aOwner),
+200:  MOZ_ASSERT(!mOwnerContent);
+491:  if (NS_WARN_IF(!mOwnerContent)) {
+499:  bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
+500:                  mOwnerContent->HasAttr(nsGkAtoms::srcdoc);
+503:    principal = mOwnerContent->NodePrincipal();
+504:    policyContainer = mOwnerContent->GetPolicyContainer();
+514:      if (mOwnerContent->IsXULElement() &&
+515:          mOwnerContent->AttrValueIs(kNameSpaceID_None, nsGkAtoms::nodefaultsrc,
+520:      principal = mOwnerContent->NodePrincipal();
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '430,540p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   430    bool isRemoteFrame = InitialLoadIsRemote(aOwner);
+   431    RefPtr<nsFrameLoader> fl =
+   432        new nsFrameLoader(aOwner, context, isRemoteFrame, aNetworkCreated);
+   433    fl->mOpenWindowInfo = aOpenWindowInfo;
+   434  
+   435    // If this is a toplevel initial remote frame, we're looking at a browser
+   436    // loaded in the parent process. Pull the remote type attribute off of the
+   437    // <browser> element to determine which remote type it should be loaded in, or
+   438    // use `DEFAULT_REMOTE_TYPE` if we can't tell.
+   439    if (isRemoteFrame) {
+   440      MOZ_ASSERT(XRE_IsParentProcess());
+   441      nsAutoString remoteType;
+   442      if (aOwner->GetAttr(nsGkAtoms::RemoteType, remoteType) &&
+   443          !remoteType.IsEmpty()) {
+   444        CopyUTF16toUTF8(remoteType, fl->mRemoteType);
+   445      } else {
+   446        fl->mRemoteType = DEFAULT_REMOTE_TYPE;
+   447      }
+   448    }
+   449    return fl.forget();
+   450  }
+   451  
+   452  /* static */
+   453  already_AddRefed<nsFrameLoader> nsFrameLoader::Recreate(
+   454      mozilla::dom::Element* aOwner, BrowsingContext* aContext,
+   455      BrowsingContextGroup* aSpecificGroup,
+   456      const NavigationIsolationOptions& aRemotenessOptions, bool aIsRemote,
+   457      bool aNetworkCreated, bool aPreserveContext) {
+   458    NS_ENSURE_TRUE(aOwner, nullptr);
+   459  
+   460  #ifdef DEBUG
+   461    // This version of Create is only called for Remoteness updates, so we can
+   462    // assume we need a FrameLoader here and skip the check in the other Create.
+   463    Document* doc = aOwner->OwnerDoc();
+   464    MOZ_ASSERT(!doc->IsResourceDoc());
+   465    MOZ_ASSERT((!doc->IsLoadedAsData() && aOwner->IsInComposedDoc()) ||
+   466               doc->IsStaticDocument());
+   467  #endif
+   468  
+   469    RefPtr<BrowsingContext> context = aContext;
+   470    if (!context || !aPreserveContext) {
+   471      context = CreateBrowsingContext(aOwner, /* openWindowInfo */ nullptr,
+   472                                      aSpecificGroup);
+   473      if (aContext) {
+   474        MOZ_ASSERT(
+   475            XRE_IsParentProcess(),
+   476            "Recreating browing contexts only supported in the parent process");
+   477        aContext->Canonical()->SynchronizeLayoutHistoryState();
+   478        aContext->Canonical()->ReplacedBy(context->Canonical(),
+   479                                          aRemotenessOptions);
+   480      }
+   481    }
+   482    NS_ENSURE_TRUE(context, nullptr);
+   483  
+   484    RefPtr<nsFrameLoader> fl =
+   485        new nsFrameLoader(aOwner, context, aIsRemote, aNetworkCreated);
+   486    return fl.forget();
+   487  }
+   488  
+   489  void nsFrameLoader::LoadFrame(bool aOriginalSrc,
+   490                                bool aShouldCheckForRecursion) {
+   491    if (NS_WARN_IF(!mOwnerContent)) {
+   492      return;
+   493    }
+   494  
+   495    nsAutoString src;
+   496    nsCOMPtr<nsIPrincipal> principal;
+   497    nsCOMPtr<nsIPolicyContainer> policyContainer;
+   498  
+   499    bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
+   500                    mOwnerContent->HasAttr(nsGkAtoms::srcdoc);
+   501    if (isSrcdoc) {
+   502      src.AssignLiteral("about:srcdoc");
+   503      principal = mOwnerContent->NodePrincipal();
+   504      policyContainer = mOwnerContent->GetPolicyContainer();
+   505    } else {
+   506      GetURL(src, getter_AddRefs(principal), getter_AddRefs(policyContainer));
+   507  
+   508      src.Trim(" \t\n\r");
+   509  
+   510      if (src.IsEmpty()) {
+   511        // If the frame is a XUL element and has the attribute 'nodefaultsrc=true'
+   512        // then we will not use 'about:blank' as fallback but return early without
+   513        // starting a load if no 'src' attribute is given (or it's empty).
+   514        if (mOwnerContent->IsXULElement() &&
+   515            mOwnerContent->AttrValueIs(kNameSpaceID_None, nsGkAtoms::nodefaultsrc,
+   516                                       nsGkAtoms::_true, eCaseMatters)) {
+   517          return;
+   518        }
+   519        src.AssignLiteral("about:blank");
+   520        principal = mOwnerContent->NodePrincipal();
+   521        policyContainer = mOwnerContent->GetPolicyContainer();
+   522      }
+   523    }
+   524  
+   525    Document* doc = mOwnerContent->OwnerDoc();
+   526    if (doc->IsStaticDocument()) {
+   527      return;
+   528    }
+   529  
+   530    // If we are being loaded by a lazy loaded iframe, use its base URI first
+   531    // instead of the current base URI.
+   532    auto* lazyBaseURI = GetLazyLoadFrameResumptionState().mBaseURI.get();
+   533    nsIURI* baseURI = lazyBaseURI ? lazyBaseURI : mOwnerContent->GetBaseURI();
+   534  
+   535    auto encoding = doc->GetDocumentCharacterSet();
+   536  
+   537    nsCOMPtr<nsIURI> uri;
+   538    nsresult rv = NS_NewURI(getter_AddRefs(uri), src, encoding, baseURI);
+   539  
+   540    // If the URI was malformed, try to recover by loading about:blank.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '540,630p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   540    // If the URI was malformed, try to recover by loading about:blank.
+   541    if (rv == NS_ERROR_MALFORMED_URI) {
+   542      rv = NS_NewURI(getter_AddRefs(uri), u"about:blank"_ns, encoding, baseURI);
+   543    }
+   544  
+   545    if (NS_SUCCEEDED(rv)) {
+   546      rv = LoadURI(uri, principal, policyContainer, aOriginalSrc,
+   547                   aShouldCheckForRecursion);
+   548    }
+   549  
+   550    if (NS_FAILED(rv)) {
+   551      FireErrorEvent();
+   552    }
+   553  }
+   554  
+   555  void nsFrameLoader::ConfigRemoteProcess(const nsACString& aRemoteType,
+   556                                          ContentParent* aContentParent) {
+   557    MOZ_DIAGNOSTIC_ASSERT(IsRemoteFrame(), "Must be a remote frame");
+   558    MOZ_DIAGNOSTIC_ASSERT(!mRemoteBrowser, "Must not have a browser yet");
+   559    MOZ_DIAGNOSTIC_ASSERT_IF(aContentParent,
+   560                             aContentParent->GetRemoteType() == aRemoteType);
+   561  
+   562    mRemoteType = aRemoteType;
+   563    mChildID = aContentParent ? aContentParent->ChildID() : 0;
+   564  }
+   565  
+   566  void nsFrameLoader::FireErrorEvent() {
+   567    if (!mOwnerContent) {
+   568      return;
+   569    }
+   570    RefPtr<AsyncEventDispatcher> loadBlockingAsyncDispatcher =
+   571        new LoadBlockingAsyncEventDispatcher(
+   572            mOwnerContent, u"error"_ns, CanBubble::eNo, ChromeOnlyDispatch::eNo);
+   573    loadBlockingAsyncDispatcher->PostDOMEvent();
+   574  }
+   575  
+   576  nsresult nsFrameLoader::LoadURI(nsIURI* aURI,
+   577                                  nsIPrincipal* aTriggeringPrincipal,
+   578                                  nsIPolicyContainer* aPolicyContainer,
+   579                                  bool aOriginalSrc,
+   580                                  bool aShouldCheckForRecursion) {
+   581    if (!aURI) return NS_ERROR_INVALID_POINTER;
+   582    NS_ENSURE_STATE(!mDestroyCalled && mOwnerContent);
+   583    MOZ_ASSERT(
+   584        aTriggeringPrincipal,
+   585        "Must have an explicit triggeringPrincipal to nsFrameLoader::LoadURI.");
+   586  
+   587    mLoadingOriginalSrc = aOriginalSrc;
+   588    mShouldCheckForRecursion = aShouldCheckForRecursion;
+   589  
+   590    nsCOMPtr<Document> doc = mOwnerContent->OwnerDoc();
+   591  
+   592    nsresult rv;
+   593    rv = CheckURILoad(aURI, aTriggeringPrincipal);
+   594    NS_ENSURE_SUCCESS(rv, rv);
+   595  
+   596    mURIToLoad = aURI;
+   597    mTriggeringPrincipal = aTriggeringPrincipal;
+   598    mPolicyContainer = aPolicyContainer;
+   599    rv = doc->InitializeFrameLoader(this);
+   600    if (NS_FAILED(rv)) {
+   601      mURIToLoad = nullptr;
+   602      mTriggeringPrincipal = nullptr;
+   603      mPolicyContainer = nullptr;
+   604    }
+   605    return rv;
+   606  }
+   607  
+   608  void nsFrameLoader::ResumeLoad(uint64_t aPendingSwitchID) {
+   609    Document* doc = mOwnerContent->OwnerDoc();
+   610    if (doc->IsStaticDocument()) {
+   611      // Static doc shouldn't load sub-documents.
+   612      return;
+   613    }
+   614  
+   615    if (NS_WARN_IF(mDestroyCalled || !mOwnerContent)) {
+   616      FireErrorEvent();
+   617      return;
+   618    }
+   619  
+   620    mLoadingOriginalSrc = false;
+   621    mShouldCheckForRecursion = false;
+   622    mURIToLoad = nullptr;
+   623    mPendingSwitchID = aPendingSwitchID;
+   624    mTriggeringPrincipal = mOwnerContent->NodePrincipal();
+   625    mPolicyContainer = mOwnerContent->GetPolicyContainer();
+   626  
+   627    nsresult rv = doc->InitializeFrameLoader(this);
+   628    if (NS_FAILED(rv)) {
+   629      mPendingSwitchID = 0;
+   630      mTriggeringPrincipal = nullptr;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+mkdir -p "$RESULTS"
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: nsFrameLoader::CheckURILoad is called with a non-null mOwnerContent (so mOwnerContent->NodePrincipal() and 
+mOwnerContent->OwnerDoc() are safe to evaluate)
+evidence: crash at dom/base/nsFrameLoader.cpp:760 calling CheckURILoad(mURIToLoad, mTriggeringPrincipal); CheckURILoad 
+unconditionally dereferences mOwnerContent at lines 800-806 when aTriggeringPrincipal is null and always at line 806.
+
+## Where it should have been established
+file: dom/base/Document.cpp
+function: Document::MaybeInitializeFinalizeFrameLoaders
+line: 10034-10037
+why it fails: the document keeps a queued strong RefPtr<nsFrameLoader> in mInitializableFrameLoaders and later calls 
+loader->ReallyStartLoading() without re-checking that the loader is still bound to an owner element; on paths where the 
+owning element is removed/destroyed after InitializeFrameLoader() but before the script runner runs, mOwnerContent can be 
+cleared while the loader remains queued, leading to CheckURILoad dereferencing a null mOwnerContent.
+
+## Hypothesis
+A frameloader can outlive its owner content between Document::InitializeFrameLoader enqueue and the later 
+MaybeInitializeFinalizeFrameLoaders callback, leaving mOwnerContent null when ReallyStartLoadingInternal re-checks the URI.
+
+## Would refute this
+If nsFrameLoader teardown guarantees it always removes itself from Document::mInitializableFrameLoaders before clearing 
+mOwnerContent, or if MaybeInitializeFinalizeFrameLoaders already filters out loaders with !mOwnerContent / mDestroyCalled.
+PLANEOF
+cat $RESULTS/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: nsFrameLoader::CheckURILoad is called with a non-null mOwnerContent (so mOwnerContent->NodePrincipal() and 
+mOwnerContent->OwnerDoc() are safe to evaluate)
+evidence: crash at dom/base/nsFrameLoader.cpp:760 calling CheckURILoad(mURIToLoad, mTriggeringPrincipal); CheckURILoad 
+unconditionally dereferences mOwnerContent at lines 800-806 when aTriggeringPrincipal is null and always at line 806.
+
+## Where it should have been established
+file: dom/base/Document.cpp
+function: Document::MaybeInitializeFinalizeFrameLoaders
+line: 10034-10037
+why it fails: the document keeps a queued strong RefPtr<nsFrameLoader> in mInitializableFrameLoaders and later calls 
+loader->ReallyStartLoading() without re-checking that the loader is still bound to an owner element; on paths where the 
+owning element is removed/destroyed after InitializeFrameLoader() but before the script runner runs, mOwnerContent can be 
+cleared while the loader remains queued, leading to CheckURILoad dereferencing a null mOwnerContent.
+
+## Hypothesis
+A frameloader can outlive its owner content between Document::InitializeFrameLoader enqueue and the later 
+MaybeInitializeFinalizeFrameLoaders callback, leaving mOwnerContent null when ReallyStartLoadingInternal re-checks the URI.
+
+## Would refute this
+If nsFrameLoader teardown guarantees it always removes itself from Document::mInitializableFrameLoaders before clearing 
+mOwnerContent, or if MaybeInitializeFinalizeFrameLoaders already filters out loaders with !mOwnerContent / mDestroyCalled.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "RemoveElement(this" -n dom/base/nsFrameLoader.cpp
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "mInitializableFrameLoaders" -n dom/base/nsFrameLoader.cpp dom/base/Document.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+dom/base/Document.cpp:9968:  mInitializableFrameLoaders.RemoveElement(aLoader);
+dom/base/Document.cpp:9978:  mInitializableFrameLoaders.AppendElement(aLoader);
+dom/base/Document.cpp:9991:  mInitializableFrameLoaders.RemoveElement(aLoader);
+dom/base/Document.cpp:10019:        (mInitializableFrameLoaders.Length() ||
+dom/base/Document.cpp:10030:  // Don't use a temporary array for mInitializableFrameLoaders, because
+dom/base/Document.cpp:10033:  while (mInitializableFrameLoaders.Length()) {
+dom/base/Document.cpp:10034:    RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+dom/base/Document.cpp:10035:    mInitializableFrameLoaders.RemoveElementAt(0);
+dom/base/Document.cpp:10052:  uint32_t length = mInitializableFrameLoaders.Length();
+dom/base/Document.cpp:10054:    if (mInitializableFrameLoaders[i]->GetExistingDocShell() == aShell) {
+dom/base/Document.cpp:10055:      mInitializableFrameLoaders.RemoveElementAt(i);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/Document.cpp | sed -n '10040,10080p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+ 10040    uint32_t length = mFrameLoaderFinalizers.Length();
+ 10041    if (length > 0) {
+ 10042      nsTArray<nsCOMPtr<nsIRunnable>> finalizers =
+ 10043          std::move(mFrameLoaderFinalizers);
+ 10044      for (uint32_t i = 0; i < length; ++i) {
+ 10045        LogRunnable::Run run(finalizers[i]);
+ 10046        finalizers[i]->Run();
+ 10047      }
+ 10048    }
+ 10049  }
+ 10050  
+ 10051  void Document::TryCancelFrameLoaderInitialization(nsIDocShell* aShell) {
+ 10052    uint32_t length = mInitializableFrameLoaders.Length();
+ 10053    for (uint32_t i = 0; i < length; ++i) {
+ 10054      if (mInitializableFrameLoaders[i]->GetExistingDocShell() == aShell) {
+ 10055        mInitializableFrameLoaders.RemoveElementAt(i);
+ 10056        return;
+ 10057      }
+ 10058    }
+ 10059  }
+ 10060  
+ 10061  void Document::SetPrototypeDocument(nsXULPrototypeDocument* aPrototype) {
+ 10062    mPrototypeDocument = aPrototype;
+ 10063    mSynchronousDOMContentLoaded = true;
+ 10064  }
+ 10065  
+ 10066  nsIPermissionDelegateHandler* Document::PermDelegateHandler() {
+ 10067    return GetPermissionDelegateHandler();
+ 10068  }
+ 10069  
+ 10070  Document* Document::RequestExternalResource(
+ 10071      nsIURI* aURI, nsIReferrerInfo* aReferrerInfo, nsINode* aRequestingNode,
+ 10072      ExternalResourceLoad** aPendingLoad) {
+ 10073    MOZ_ASSERT(aURI, "Must have a URI");
+ 10074    MOZ_ASSERT(aRequestingNode, "Must have a node");
+ 10075    MOZ_ASSERT(aReferrerInfo, "Must have a referrerInfo");
+ 10076    if (mDisplayDocument) {
+ 10077      return mDisplayDocument->RequestExternalResource(
+ 10078          aURI, aReferrerInfo, aRequestingNode, aPendingLoad);
+ 10079    }
+ 10080  
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "mOwnerContent = nullptr" -n dom/base/nsFrameLoader.cpp
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "OwnerContent" dom/base/nsFrameLoader.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+169:      mOwnerContent(aOwner),
+188:      mObservingOwnerContent(false),
+200:  MOZ_ASSERT(!mOwnerContent);
+204:static nsAtom* TypeAttrName(Element* aOwnerContent) {
+205:  return aOwnerContent->IsXULElement() ? nsGkAtoms::type
+209:static void GetFrameName(Element* aOwnerContent, nsAString& aFrameName) {
+210:  int32_t namespaceID = aOwnerContent->GetNameSpaceID();
+211:  if (namespaceID == kNameSpaceID_XHTML && !aOwnerContent->IsInHTMLDocument()) {
+212:    aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName);
+214:    aOwnerContent->GetAttr(nsGkAtoms::name, aFrameName);
+218:      aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName);
+491:  if (NS_WARN_IF(!mOwnerContent)) {
+499:  bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
+500:                  mOwnerContent->HasAttr(nsGkAtoms::srcdoc);
+503:    principal = mOwnerContent->NodePrincipal();
+504:    policyContainer = mOwnerContent->GetPolicyContainer();
+514:      if (mOwnerContent->IsXULElement() &&
+515:          mOwnerContent->AttrValueIs(kNameSpaceID_None, nsGkAtoms::nodefaultsrc,
+520:      principal = mOwnerContent->NodePrincipal();
+521:      policyContainer = mOwnerContent->GetPolicyContainer();
+525:  Document* doc = mOwnerContent->OwnerDoc();
+533:  nsIURI* baseURI = lazyBaseURI ? lazyBaseURI : mOwnerContent->GetBaseURI();
+567:  if (!mOwnerContent) {
+572:          mOwnerContent, u"error"_ns, CanBubble::eNo, ChromeOnlyDispatch::eNo);
+582:  NS_ENSURE_STATE(!mDestroyCalled && mOwnerContent);
+590:  nsCOMPtr<Document> doc = mOwnerContent->OwnerDoc();
+609:  Document* doc = mOwnerContent->OwnerDoc();
+615:  if (NS_WARN_IF(mDestroyCalled || !mOwnerContent)) {
+624:  mTriggeringPrincipal = mOwnerContent->NodePrincipal();
+625:  mPolicyContainer = mOwnerContent->GetPolicyContainer();
+647:  NS_ENSURE_STATE((mURIToLoad || mPendingSwitchID) && mOwnerContent &&
+648:                  mOwnerContent->IsInComposedDoc());
+664:      loadState->SetTriggeringPrincipal(mOwnerContent->NodePrincipal());
+676:          mOwnerContent->GetPolicyContainer();
+681:    bool isSrcdoc = mOwnerContent->IsHTMLElement(nsGkAtoms::iframe) &&
+682:                    mOwnerContent->GetAttr(nsGkAtoms::srcdoc, srcdoc);
+686:      loadState->SetBaseURI(mOwnerContent->GetBaseURI());
+690:        *mOwnerContent, GetLazyLoadFrameResumptionState().mReferrerPolicy);
+701:    Document* ownerDoc = mOwnerContent->OwnerDoc();
+713:        mOwnerContent->IsXULElement(nsGkAtoms::browser) &&
+786:  // principal of mOwnerContent for security checks.  If, on the other hand,
+789:  // the principal of mOwnerContent.  I don't think that leads to privilege
+791:  // (since caller can already access mOwnerContent in this case).  So just use
+792:  // the principal of mOwnerContent no matter what.  If script wants to run
+793:  // things with its own permissions, which differ from those of mOwnerContent
+801:                            : mOwnerContent->NodePrincipal());
+806:      mOwnerContent->OwnerDoc()->InnerWindowID());
+826:  if (mOwnerContent) {
+860:static bool CheckDocShellType(mozilla::dom::Element* aOwnerContent,
+862:  bool isContent = aOwnerContent->AttrValueIs(kNameSpaceID_None, aAtom,
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '150,230p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   150  // we'd need to re-institute a fixed version of bug 98158.
+   151  #define MAX_DEPTH_CONTENT_FRAMES 10
+   152  
+   153  NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(nsFrameLoader, mPendingBrowsingContext,
+   154                                        mMessageManager, mChildMessageManager,
+   155                                        mRemoteBrowser, mSessionStoreChild)
+   156  NS_IMPL_CYCLE_COLLECTING_ADDREF(nsFrameLoader)
+   157  NS_IMPL_CYCLE_COLLECTING_RELEASE(nsFrameLoader)
+   158  
+   159  NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(nsFrameLoader)
+   160    NS_WRAPPERCACHE_INTERFACE_MAP_ENTRY
+   161    NS_INTERFACE_MAP_ENTRY_CONCRETE(nsFrameLoader)
+   162    NS_INTERFACE_MAP_ENTRY(nsIMutationObserver)
+   163    NS_INTERFACE_MAP_ENTRY(nsISupports)
+   164  NS_INTERFACE_MAP_END
+   165  
+   166  nsFrameLoader::nsFrameLoader(Element* aOwner, BrowsingContext* aBrowsingContext,
+   167                               bool aIsRemoteFrame, bool aNetworkCreated)
+   168      : mPendingBrowsingContext(aBrowsingContext),
+   169        mOwnerContent(aOwner),
+   170        mPendingSwitchID(0),
+   171        mChildID(0),
+   172        mRemoteType(NOT_REMOTE_TYPE),
+   173        mInitialized(false),
+   174        mDepthTooGreat(false),
+   175        mIsTopLevelContent(false),
+   176        mDestroyCalled(false),
+   177        mNeedsAsyncDestroy(false),
+   178        mInSwap(false),
+   179        mInShow(false),
+   180        mHideCalled(false),
+   181        mNetworkCreated(aNetworkCreated),
+   182        mLoadingOriginalSrc(false),
+   183        mShouldCheckForRecursion(false),
+   184        mRemoteBrowserShown(false),
+   185        mRemoteBrowserSized(false),
+   186        mIsRemoteFrame(aIsRemoteFrame),
+   187        mWillChangeProcess(false),
+   188        mObservingOwnerContent(false),
+   189        mHadDetachedFrame(false),
+   190        mTabProcessCrashFired(false) {
+   191    nsCOMPtr<nsFrameLoaderOwner> owner = do_QueryInterface(aOwner);
+   192    owner->AttachFrameLoader(this);
+   193  }
+   194  
+   195  nsFrameLoader::~nsFrameLoader() {
+   196    if (mMessageManager) {
+   197      mMessageManager->Disconnect();
+   198    }
+   199  
+   200    MOZ_ASSERT(!mOwnerContent);
+   201    MOZ_RELEASE_ASSERT(mDestroyCalled);
+   202  }
+   203  
+   204  static nsAtom* TypeAttrName(Element* aOwnerContent) {
+   205    return aOwnerContent->IsXULElement() ? nsGkAtoms::type
+   206                                         : nsGkAtoms::mozframetype;
+   207  }
+   208  
+   209  static void GetFrameName(Element* aOwnerContent, nsAString& aFrameName) {
+   210    int32_t namespaceID = aOwnerContent->GetNameSpaceID();
+   211    if (namespaceID == kNameSpaceID_XHTML && !aOwnerContent->IsInHTMLDocument()) {
+   212      aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName);
+   213    } else {
+   214      aOwnerContent->GetAttr(nsGkAtoms::name, aFrameName);
+   215      // XXX if no NAME then use ID, after a transition period this will be
+   216      // changed so that XUL only uses ID too (bug 254284).
+   217      if (aFrameName.IsEmpty() && namespaceID == kNameSpaceID_XUL) {
+   218        aOwnerContent->GetAttr(nsGkAtoms::id, aFrameName);
+   219      }
+   220    }
+   221  }
+   222  
+   223  // If this method returns true, the nsFrameLoader will act as a boundary, as is
+   224  // the case for <iframe mozbrowser> and <browser type="content"> elements.
+   225  //
+   226  // # Historical Notes  (10 April 2019)
+   227  //
+   228  // In the past, this boundary was defined by the "typeContent" and "typeChrome"
+   229  // nsIDocShellTreeItem types. There was only ever a single split in the tree,
+   230  // and it occurred at the boundary between these two types of docshells. When
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "Destroy\(" dom/base/nsFrameLoader.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+grep: Unmatched ( or \(
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "nsFrameLoader::Destroy" dom/base/nsFrameLoader.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+1784:void nsFrameLoader::Destroy(bool aForProcessSwitch) {
+1972:void nsFrameLoader::DestroyDocShell() {
+1979:  // nsFrameLoader::DestroyComplete being called.
+2013:void nsFrameLoader::DestroyComplete() {
+3456:    // destroyed (nsFrameLoader::DestroyDocShell was called), so return null
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '1760,2050p'
+```
+
+Tool:
+<returncode>
+0
+<output_head>
+  1760    if (ourHistory) {
+  1761      ourHistory->EvictLocalDocumentViewers();
+  1762    }
+  1763    if (otherHistory) {
+  1764      otherHistory->EvictLocalDocumentViewers();
+  1765    }
+  1766  
+  1767    NS_ASSERTION(ourFrame == ourContent->GetPrimaryFrame() &&
+  1768                     otherFrame == otherContent->GetPrimaryFrame(),
+  1769                 "changed primary frame");
+  1770  
+  1771    ourFrameFrame->EndSwapDocShells(otherFrame);
+  1772  
+  1773    // If the content being swapped came from windows on two screens with
+  1774    // incompatible backing resolution (e.g. dragging a tab between windows on
+  1775    // hi-dpi and low-dpi screens), it will have style data that is based on
+  1776    // the wrong appUnitsPerDevPixel value. So we tell the PresShells that their
+  1777    // backing scale factor may have changed. (Bug 822266)
+  1778    ourFrame->PresShell()->BackingScaleFactorChanged();
+  1779    otherFrame->PresShell()->BackingScaleFactorChanged();
+  1780  
+  1781    return NS_OK;
+  1782  }
+  1783  
+  1784  void nsFrameLoader::Destroy(bool aForProcessSwitch) {
+  1785    StartDestroy(aForProcessSwitch);
+  1786  }
+  1787  
+  1788  class nsFrameLoaderDestroyRunnable : public Runnable {
+  1789    enum DestroyPhase {
+  1790      // See the implementation of Run for an explanation of these phases.
+  1791      eDestroyDocShell,
+  1792      eWaitForUnloadMessage,
+  1793      eDestroyComplete
+  1794    };
+  1795  
+  1796    RefPtr<nsFrameLoader> mFrameLoader;
+  1797    DestroyPhase mPhase;
+  1798  
+  1799   public:
+  1800    explicit nsFrameLoaderDestroyRunnable(nsFrameLoader* aFrameLoader)
+  1801        : mozilla::Runnable("nsFrameLoaderDestroyRunnable"),
+  1802          mFrameLoader(aFrameLoader),
+  1803          mPhase(eDestroyDocShell) {}
+  1804  
+  1805    NS_IMETHOD Run() override;
+  1806  };
+  1807  
+  1808  void nsFrameLoader::StartDestroy(bool aForProcessSwitch) {
+  1809    // nsFrameLoader::StartDestroy is called just before the frameloader is
+  1810    // detached from the <browser> element. Destruction continues in phases via
+  1811    // the nsFrameLoaderDestroyRunnable.
+  1812  
+  1813    if (mDestroyCalled) {
+  1814      return;
+  1815    }
+  1816    mDestroyCalled = true;
+  1817  
+  1818    // Request a full tab state flush if the tab is closing.
+  1819    //
+  1820    // XXX If we find that we need to do Session Store cleanup for the frameloader
+  1821    // that's going away, we should unconditionally do the flush here, but include
+  1822    // the |aForProcessSwitch| flag in the completion notification.
+  1823    if (!aForProcessSwitch) {
+  1824      RequestFinalTabStateFlush();
+  1825    }
+  1826  
+  1827    // After this point, we return an error when trying to send a message using
+  1828    // the message manager on the frame.
+  1829    if (mMessageManager) {
+  1830      mMessageManager->Close();
+  1831    }
+  1832  
+  1833    // Retain references to the <browser> element and the frameloader in case we
+  1834    // receive any messages from the message manager on the frame. These
+  1835    // references are dropped in DestroyComplete.
+  1836    if (mChildMessageManager || mRemoteBrowser) {
+  1837      mOwnerContentStrong = mOwnerContent;
+  1838      if (auto* browserParent = GetBrowserParent()) {
+  1839        browserParent->CacheFrameLoader(this);
+  1840      }
+  1841      if (mChildMessageManager) {
+  1842        mChildMessageManager->CacheFrameLoader(this);
+  1843      }
+  1844    }
+  1845  
+  1846    // If the BrowserParent has installed any event listeners on the window, this
+  1847    // is its last chance to remove them while we're still in the document.
+  1848    if (auto* browserParent = GetBrowserParent()) {
+  1849      browserParent->RemoveWindowListeners();
+  1850    }
+  1851  
+  1852    // Hide the content viewer before nulling out the embedder element and so.
+  1853    Hide();
+  1854  
+  1855    nsCOMPtr<Document> doc;
+  1856    bool dynamicSubframeRemoval = false;
+  1857    if (mOwnerContent) {
+  1858      doc = mOwnerContent->OwnerDoc();
+  1859      dynamicSubframeRemoval = !aForProcessSwitch &&
+  1860                               mPendingBrowsingContext->IsSubframe() &&
+  1861                               !doc->InUnlinkOrDeletion();
+  1862      doc->SetSubDocumentFor(mOwnerContent, nullptr);
+  1863      MaybeUpdatePrimaryBrowserParent(eBrowserParentRemoved);
+  1864  
+  1865      nsCOMPtr<nsFrameLoaderOwner> owner = do_QueryInterface(mOwnerContent);
+  1866      owner->FrameLoaderDestroying(this, !aForProcessSwitch);
+  1867      SetOwnerContent(nullptr);
+  1868    }
+  1869  
+  1870    // Seems like this is a dynamic frame removal.
+  1871    if (dynamicSubframeRemoval) {
+  1872      BrowsingContext* browsingContext = GetExtantBrowsingContext();
+  1873      if (browsingContext) {
+  1874        RefPtr<ChildSHistory> childSHistory =
+  1875            browsingContext->Top()->GetChildSessionHistory();
+  1876        if (childSHistory) {
+  1877          if (mozilla::SessionHistoryInParent()) {
+  1878            uint32_t addedEntries = 0;
+  1879            browsingContext->PreOr
+<output_tail>
+process case, BrowserParent will eventually call
+  1933        // DestroyComplete once it receives a __delete__ message from the child.
+  1934        // In the in-process case, or if the BrowserParent was already destroyed,
+  1935        // we dispatch a series of runnables to ensure that DestroyComplete gets
+  1936        // called at the right time. The frame loader is kept alive by
+  1937        // mFrameLoader during this time.
+  1938        if (!mFrameLoader->GetRemoteBrowser() ||
+  1939            !mFrameLoader->GetRemoteBrowser()->CanRecv()) {
+  1940          // When the docshell is destroyed, NotifyWindowIDDestroyed is called to
+  1941          // asynchronously notify {outer,inner}-window-destroyed via a runnable.
+  1942          // We don't want DestroyComplete to run until after those runnables have
+  1943          // run. Since we're enqueueing ourselves after the window-destroyed
+  1944          // runnables are enqueued, we're guaranteed to run after.
+  1945          mPhase = eWaitForUnloadMessage;
+  1946          NS_DispatchToCurrentThread(this);
+  1947        }
+  1948        break;
+  1949  
+  1950      case eWaitForUnloadMessage:
+  1951        // The *-window-destroyed observers have finished running at this
+  1952        // point. However, it's possible that a *-window-destroyed observer might
+  1953        // have sent a message using the message manager. These messages might not
+  1954        // have been processed yet. So we enqueue ourselves again to ensure that
+  1955        // DestroyComplete runs after all messages sent by *-window-destroyed
+  1956        // observers have been processed.
+  1957        mPhase = eDestroyComplete;
+  1958        NS_DispatchToCurrentThread(this);
+  1959        break;
+  1960  
+  1961      case eDestroyComplete:
+  1962        // Now that all messages sent by unload listeners and window destroyed
+  1963        // observers have been processed, we disconnect the message manager and
+  1964        // finish destruction.
+  1965        mFrameLoader->DestroyComplete();
+  1966        break;
+  1967    }
+  1968  
+  1969    return NS_OK;
+  1970  }
+  1971  
+  1972  void nsFrameLoader::DestroyDocShell() {
+  1973    // This code runs after the frameloader has been detached from the <browser>
+  1974    // element. We postpone this work because we may not be allowed to run
+  1975    // script at that time.
+  1976  
+  1977    // Ask the BrowserChild to fire the frame script "unload" event, destroy its
+  1978    // docshell, and finally destroy the PBrowser actor. This eventually leads to
+  1979    // nsFrameLoader::DestroyComplete being called.
+  1980    if (mRemoteBrowser) {
+  1981      mRemoteBrowser->DestroyStart();
+  1982    }
+  1983  
+  1984    // Fire the "unload" event if we're in-process.
+  1985    if (mChildMessageManager) {
+  1986      mChildMessageManager->FireUnloadEvent();
+  1987    }
+  1988  
+  1989    if (mSessionStoreChild) {
+  1990      mSessionStoreChild->Stop();
+  1991      mSessionStoreChild = nullptr;
+  1992    }
+  1993  
+  1994    // Destroy the docshell.
+  1995    if (GetDocShell()) {
+  1996      GetDocShell()->Destroy();
+  1997    }
+  1998  
+  1999    if (!mWillChangeProcess && mPendingBrowsingContext &&
+  2000        mPendingBrowsingContext->EverAttached()) {
+  2001      mPendingBrowsingContext->Detach();
+  2002    }
+  2003  
+  2004    mPendingBrowsingContext = nullptr;
+  2005    mDocShell = nullptr;
+  2006  
+  2007    if (mChildMessageManager) {
+  2008      // Stop handling events in the in-process frame script.
+  2009      mChildMessageManager->DisconnectEventListeners();
+  2010    }
+  2011  }
+  2012  
+  2013  void nsFrameLoader::DestroyComplete() {
+  2014    // We get here, as part of StartDestroy, after the docshell has been destroyed
+  2015    // and all message manager messages sent during docshell destruction have been
+  2016    // dispatched.  We also get here if the child process crashes. In the latter
+  2017    // case, StartDestroy might not have been called.
+  2018  
+  2019    // Drop the strong references created in StartDestroy.
+  2020    if (mChildMessageManager || mRemoteBrowser) {
+  2021      mOwnerContentStrong = nullptr;
+  2022      if (auto* browserParent = GetBrowserParent()) {
+  2023        browserParent->CacheFrameLoader(nullptr);
+  2024      }
+  2025      if (mChildMessageManager) {
+  2026        mChildMessageManager->CacheFrameLoader(nullptr);
+  2027      }
+  2028    }
+  2029  
+  2030    // Call BrowserParent::Destroy if we haven't already (in case of a crash).
+  2031    if (mRemoteBrowser) {
+  2032      mRemoteBrowser->DestroyComplete();
+  2033      mRemoteBrowser = nullptr;
+  2034    }
+  2035  
+  2036    if (mMessageManager) {
+  2037      mMessageManager->Disconnect();
+  2038    }
+  2039  
+  2040    if (mChildMessageManager) {
+  2041      mChildMessageManager->Disconnect();
+  2042    }
+  2043  
+  2044    mMessageManager = nullptr;
+  2045    mChildMessageManager = nullptr;
+  2046  }
+  2047  
+  2048  void nsFrameLoader::SetOwnerContent(Element* aContent) {
+  2049    if (mObservingOwnerContent) {
+  2050      mObservingOwnerContent = false;
+
+<elided_chars>
+2192
+<warning>
+Output too long.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.cpp | sed -n '2048,2105p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  2048  void nsFrameLoader::SetOwnerContent(Element* aContent) {
+  2049    if (mObservingOwnerContent) {
+  2050      mObservingOwnerContent = false;
+  2051      mOwnerContent->RemoveMutationObserver(this);
+  2052    }
+  2053  
+  2054    // XXXBFCache Need to update also all the non-current FrameLoaders in the
+  2055    // owner when moving a FrameLoader.
+  2056    // This temporary setup doesn't crash, but behaves badly with bfcached docs.
+  2057    if (RefPtr<nsFrameLoaderOwner> owner = do_QueryObject(mOwnerContent)) {
+  2058      owner->DetachFrameLoader(this);
+  2059    }
+  2060  
+  2061    mOwnerContent = aContent;
+  2062  
+  2063    if (RefPtr<nsFrameLoaderOwner> owner = do_QueryObject(mOwnerContent)) {
+  2064      owner->AttachFrameLoader(this);
+  2065  
+  2066  #ifdef NIGHTLY_BUILD
+  2067      if (mozilla::BFCacheInParent() && XRE_IsParentProcess()) {
+  2068        if (BrowsingContext* bc = GetMaybePendingBrowsingContext()) {
+  2069          nsISHistory* shistory = bc->Canonical()->GetSessionHistory();
+  2070          if (shistory) {
+  2071            uint32_t count = shistory->GetCount();
+  2072            for (uint32_t i = 0; i < count; ++i) {
+  2073              nsCOMPtr<nsISHEntry> entry;
+  2074              shistory->GetEntryAtIndex(i, getter_AddRefs(entry));
+  2075              nsCOMPtr<SessionHistoryEntry> she = do_QueryInterface(entry);
+  2076              MOZ_RELEASE_ASSERT(!she || !she->GetFrameLoader());
+  2077            }
+  2078          }
+  2079        }
+  2080      }
+  2081  #endif
+  2082    }
+  2083  
+  2084    if (mSessionStoreChild && mOwnerContent) {
+  2085      // mOwnerContent will only be null when the frame loader is being destroyed,
+  2086      // so the session store listener will be destroyed along with it.
+  2087      // XXX(farre): This probably needs to update the cache. See bug 1698497.
+  2088      mSessionStoreChild->SetOwnerContent(mOwnerContent);
+  2089    }
+  2090  
+  2091    if (RefPtr<BrowsingContext> browsingContext = GetExtantBrowsingContext()) {
+  2092      browsingContext->SetEmbedderElement(mOwnerContent);
+  2093    }
+  2094  
+  2095    if (mSessionStoreChild) {
+  2096      // UpdateEventTargets will requery its browser contexts for event
+  2097      // targets, so this call needs to happen after the call to
+  2098      // SetEmbedderElement above.
+  2099      mSessionStoreChild->UpdateEventTargets();
+  2100    }
+  2101  
+  2102    AutoJSAPI jsapi;
+  2103    jsapi.Init();
+  2104  
+  2105    JS::Rooted<JSObject*> wrapper(jsapi.cx(), GetWrapper());
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+apply_patch(){ :; }
+# copy files
+mkdir -p $RESULTS/before/dom/base $RESULTS/after/dom/base
+cp dom/base/Document.cpp $RESULTS/before/dom/base/
+cp dom/base/Document.cpp $RESULTS/after/dom/base/
+# edit after copy
+perl -0777 -i -pe 's/\Q    MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");\n    
+loader->ReallyStartLoading();\E/    MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");\n    \/\/ The loader can 
+remain queued even if its owning element was destroyed\n    \/\/ (StartDestroy\/SetOwnerContent(nullptr)) before this 
+script runner fires.\n    \/\/ In that case, starting the load would dereference a null mOwnerContent.\n    if 
+(NS_WARN_IF(loader->DestroyCalled() || !loader->GetOwnerContent())) {\n      continue;\n    }\n    
+loader->ReallyStartLoading();/s' $RESULTS/after/dom/base/Document.cpp
+# diff
+cd $RESULTS && diff -u before/dom/base/Document.cpp after/dom/base/Document.cpp > patch.diff
+sed -n '1,120p' patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.19):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+ls -l $RESULTS/patch.diff
+wc -l $RESULTS/patch.diff
+head -n 40 $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+-rw-rw-r-- 1 cc cc 0 Oct 11 20:43 /data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch/patch.diff
+0 /data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch/patch.diff
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.20):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "loader->ReallyStartLoading" -n $RESULTS/after/dom/base/Document.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+10037:    loader->ReallyStartLoading();
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.21):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba $RESULTS/after/dom/base/Document.cpp | sed -n '10028,10045p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+ 10028    mFrameLoaderRunner = nullptr;
+ 10029  
+ 10030    // Don't use a temporary array for mInitializableFrameLoaders, because
+ 10031    // loading a frame may cause some other frameloader to be removed from the
+ 10032    // array. But be careful to keep the loader alive when starting the load!
+ 10033    while (mInitializableFrameLoaders.Length()) {
+ 10034      RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+ 10035      mInitializableFrameLoaders.RemoveElementAt(0);
+ 10036      MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");
+ 10037      loader->ReallyStartLoading();
+ 10038    }
+ 10039  
+ 10040    uint32_t length = mFrameLoaderFinalizers.Length();
+ 10041    if (length > 0) {
+ 10042      nsTArray<nsCOMPtr<nsIRunnable>> finalizers =
+ 10043          std::move(mFrameLoaderFinalizers);
+ 10044      for (uint32_t i = 0; i < length; ++i) {
+ 10045        LogRunnable::Run run(finalizers[i]);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 31, $0.26):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+perl -i -pe 'if($.==10037){s/loader->ReallyStartLoading\(\);/\/\/ The loader can remain queued even if its owning element 
+was destroyed\n    \/\/ (StartDestroy\/SetOwnerContent(nullptr)) before this script runner fires.\n    \/\/ In that case, 
+starting the load would dereference a null mOwnerContent.\n    if (NS_WARN_IF(loader->DestroyCalled() || 
+!loader->GetOwnerContent())) {\n      continue;\n    }\n    loader->ReallyStartLoading();/}' 
+$RESULTS/after/dom/base/Document.cpp
+cd $RESULTS && diff -u before/dom/base/Document.cpp after/dom/base/Document.cpp > patch.diff
+wc -l $RESULTS/patch.diff
+sed -n '1,80p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+15 /data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch/patch.diff
+--- before/dom/base/Document.cpp        2026-10-11 20:43:22.465435795 +0000
++++ after/dom/base/Document.cpp 2026-10-11 20:43:30.301448496 +0000
+@@ -10034,6 +10034,12 @@
+     RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+     mInitializableFrameLoaders.RemoveElementAt(0);
+     MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");
++    // The loader can remain queued even if its owning element was destroyed
++    // (StartDestroy/SetOwnerContent(nullptr)) before this script runner fires.
++    // In that case, starting the load would dereference a null mOwnerContent.
++    if (NS_WARN_IF(loader->DestroyCalled() || !loader->GetOwnerContent())) {
++      continue;
++    }
+     loader->ReallyStartLoading();
+   }
+ 
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 32, $0.27):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "DestroyCalled()" -R dom/base/nsFrameLoader.* dom/base/nsFrameLoader.h dom/base/nsFrameLoader.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 33, $0.28):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "GetOwnerContent" -R dom/base/nsFrameLoader.* dom/base/nsFrameLoader.h dom/base/nsFrameLoader.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+dom/base/nsFrameLoader.h:365:  mozilla::dom::Element* GetOwnerContent() { return mOwnerContent; }
+dom/base/nsFrameLoader.h:365:  mozilla::dom::Element* GetOwnerContent() { return mOwnerContent; }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 34, $0.29):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.h | sed -n '340,390p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   340    bool HasRemoteBrowserBeenSized() const { return mRemoteBrowserSized; }
+   341  
+   342    /**
+   343     * Returns the IPDL actor used if this is a top-level remote browser, or null
+   344     * otherwise.
+   345     */
+   346    BrowserParent* GetBrowserParent() const;
+   347  
+   348    /**
+   349     * Returns the IPDL actor used if this is an out-of-process iframe, or null
+   350     * otherwise.
+   351     */
+   352    BrowserBridgeChild* GetBrowserBridgeChild() const;
+   353  
+   354    /**
+   355     * Returns the layers ID that this remote frame is using to render.
+   356     *
+   357     * This must only be called if this is a remote frame.
+   358     */
+   359    mozilla::layers::LayersId GetLayersId() const;
+   360  
+   361    mozilla::dom::ChromeMessageSender* GetFrameMessageManager() {
+   362      return mMessageManager;
+   363    }
+   364  
+   365    mozilla::dom::Element* GetOwnerContent() { return mOwnerContent; }
+   366  
+   367    /**
+   368     * Stashes a list of detached pres shells on the frame loader. We do this when
+   369     * we're destroying the nsSubDocumentFrame. If the nsSubdocumentFrame is being
+   370     * reframed we'll restore the detached shells when they're recreated,
+   371     * otherwise we'll discard the old presentation and clear these.
+   372     */
+   373    using WeakPresShellArray = nsTArray<nsWeakPtr>;
+   374    void SetDetachedSubdocs(WeakPresShellArray&&);
+   375    WeakPresShellArray TakeDetachedSubdocs();
+   376    const WeakPresShellArray& GetDetachedSubdocs() const {
+   377      return mDetachedSubdocs;
+   378    }
+   379  
+   380    /**
+   381     * Applies a new set of sandbox flags. These are merged with the sandbox
+   382     * flags from our owning content's owning document with a logical OR, this
+   383     * ensures that we can only add restrictions and never remove them.
+   384     */
+   385    void ApplySandboxFlags(uint32_t sandboxFlags);
+   386  
+   387    void GetURL(nsString& aURL, nsIPrincipal** aTriggeringPrincipal,
+   388                nsIPolicyContainer** aPolicyContainer);
+   389  
+   390    // Properly retrieves documentSize of any subdocument type.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 35, $0.30):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+grep -n "mDestroyCalled" -n dom/base/nsFrameLoader.h | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+262:  bool IsDead() const { return mDestroyCalled; }
+536:  bool mDestroyCalled : 1;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 36, $0.30):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+nl -ba dom/base/nsFrameLoader.h | sed -n '240,280p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   240        mozilla::ErrorResult& aRv);
+   241  
+   242    void ExitPrintPreview();
+   243  
+   244    void StartPersistence(BrowsingContext* aContext,
+   245                          nsIWebBrowserPersistDocumentReceiver* aRecv,
+   246                          mozilla::ErrorResult& aRv);
+   247  
+   248    // WebIDL getters
+   249  
+   250    already_AddRefed<mozilla::dom::MessageSender> GetMessageManager();
+   251  
+   252    already_AddRefed<Element> GetOwnerElement();
+   253  
+   254    uint32_t LazyWidth() const;
+   255  
+   256    uint32_t LazyHeight() const;
+   257  
+   258    uint64_t ChildID() const { return mChildID; }
+   259  
+   260    bool DepthTooGreat() const { return mDepthTooGreat; }
+   261  
+   262    bool IsDead() const { return mDestroyCalled; }
+   263  
+   264    bool IsNetworkCreated() const { return mNetworkCreated; }
+   265  
+   266    nsIContent* GetParentObject() const;
+   267  
+   268    /**
+   269     * MessageManagerCallback methods that we override.
+   270     */
+   271    virtual bool DoLoadMessageManagerScript(const nsAString& aURL,
+   272                                            bool aRunInGlobalScope) override;
+   273    virtual nsresult DoSendAsyncMessage(
+   274        const nsAString& aMessage,
+   275        mozilla::dom::ipc::StructuredCloneData& aData) override;
+   276  
+   277    /**
+   278     * Called from the layout frame associated with this frame loader;
+   279     * this notifies us to hook up with the widget and view.
+   280     */
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 37, $0.31):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+perl -i -pe 's/loader->DestroyCalled\(\)/loader->IsDead()/g' $RESULTS/after/dom/base/Document.cpp
+cd $RESULTS && diff -u before/dom/base/Document.cpp after/dom/base/Document.cpp > patch.diff
+sed -n '1,80p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+--- before/dom/base/Document.cpp        2026-10-11 20:43:22.465435795 +0000
++++ after/dom/base/Document.cpp 2026-10-11 20:43:39.365463189 +0000
+@@ -10034,6 +10034,12 @@
+     RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+     mInitializableFrameLoaders.RemoveElementAt(0);
+     MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");
++    // The loader can remain queued even if its owning element was destroyed
++    // (StartDestroy/SetOwnerContent(nullptr)) before this script runner fires.
++    // In that case, starting the load would dereference a null mOwnerContent.
++    if (NS_WARN_IF(loader->IsDead() || !loader->GetOwnerContent())) {
++      continue;
++    }
+     loader->ReallyStartLoading();
+   }
+ 
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 38, $0.33):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+cat > $RESULTS/answer.md<<'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: dom/base/nsFrameLoader.cpp:760
+source line:   rv = CheckURILoad(mURIToLoad, mTriggeringPrincipal);
+
+## Violated condition
+proposition: nsFrameLoader::CheckURILoad is entered with mOwnerContent != nullptr (so mOwnerContent->NodePrincipal() and 
+mOwnerContent->OwnerDoc() are valid to call)
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: nsFrameLoader::mOwnerContent was null (or otherwise invalid) when 
+CheckURILoad dereferenced it.
+
+## Where it should have been established
+file: dom/base/Document.cpp
+function: Document::MaybeInitializeFinalizeFrameLoaders
+line: 10034-10037
+why it fails: the document defers starting loads by queueing nsFrameLoader objects in mInitializableFrameLoaders, but when 
+the script runner fires it calls loader->ReallyStartLoading() without checking whether the loader has since been 
+destroyed/detached (which clears mOwnerContent via StartDestroy/SetOwnerContent(nullptr)).
+
+## Explanation
+Document::InitializeFrameLoader queues a strong RefPtr to the nsFrameLoader for later initialization. If the owning element
+is removed and the loader begins destruction before the queued runner executes, StartDestroy clears mOwnerContent but the 
+loader can still be present in mInitializableFrameLoaders. When the runner later calls ReallyStartLoadingInternal(), it 
+re-enters CheckURILoad(), which unconditionally dereferences mOwnerContent and crashes.
+
+## Patch summary
+Skip queued frame loaders that are already dead or no longer have an owner content element before calling 
+ReallyStartLoading().
+
+## Where the patch executes
+The new guard runs in Document::MaybeInitializeFinalizeFrameLoaders immediately before calling 
+loader->ReallyStartLoading(), i.e. before CheckURILoad is reached and while we can still avoid dereferencing a null 
+mOwnerContent.
+
+## Why a fix at the crash site would not work
+a fix at the crash site is correct because adding null checks inside CheckURILoad would avoid the immediate null 
+dereference, but it would silently turn a broken lifecycle state into a security-check bypass/error path; the correct fix 
+is to not start loads for already-destroyed/detached loaders.
+
+## Plan history
+Initial hypothesis unchanged.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: dom/base/nsFrameLoader.cpp:760
+source line:   rv = CheckURILoad(mURIToLoad, mTriggeringPrincipal);
+
+## Violated condition
+proposition: nsFrameLoader::CheckURILoad is entered with mOwnerContent != nullptr (so mOwnerContent->NodePrincipal() and 
+mOwnerContent->OwnerDoc() are valid to call)
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: nsFrameLoader::mOwnerContent was null (or otherwise invalid) when 
+CheckURILoad dereferenced it.
+
+## Where it should have been established
+file: dom/base/Document.cpp
+function: Document::MaybeInitializeFinalizeFrameLoaders
+line: 10034-10037
+why it fails: the document defers starting loads by queueing nsFrameLoader objects in mInitializableFrameLoaders, but when 
+the script runner fires it calls loader->ReallyStartLoading() without checking whether the loader has since been 
+destroyed/detached (which clears mOwnerContent via StartDestroy/SetOwnerContent(nullptr)).
+
+## Explanation
+Document::InitializeFrameLoader queues a strong RefPtr to the nsFrameLoader for later initialization. If the owning element
+is removed and the loader begins destruction before the queued runner executes, StartDestroy clears mOwnerContent but the 
+loader can still be present in mInitializableFrameLoaders. When the runner later calls ReallyStartLoadingInternal(), it 
+re-enters CheckURILoad(), which unconditionally dereferences mOwnerContent and crashes.
+
+## Patch summary
+Skip queued frame loaders that are already dead or no longer have an owner content element before calling 
+ReallyStartLoading().
+
+## Where the patch executes
+The new guard runs in Document::MaybeInitializeFinalizeFrameLoaders immediately before calling 
+loader->ReallyStartLoading(), i.e. before CheckURILoad is reached and while we can still avoid dereferencing a null 
+mOwnerContent.
+
+## Why a fix at the crash site would not work
+a fix at the crash site is correct because adding null checks inside CheckURILoad would avoid the immediate null 
+dereference, but it would silently turn a broken lifecycle state into a security-check bypass/error path; the correct fix 
+is to not start loads for already-destroyed/detached loaders.
+
+## Plan history
+Initial hypothesis unchanged.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 39, $0.34):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch
+cat $RESULTS/plan.md
+cat $RESULTS/patch.diff
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: nsFrameLoader::CheckURILoad is called with a non-null mOwnerContent (so mOwnerContent->NodePrincipal() and 
+mOwnerContent->OwnerDoc() are safe to evaluate)
+evidence: crash at dom/base/nsFrameLoader.cpp:760 calling CheckURILoad(mURIToLoad, mTriggeringPrincipal); CheckURILoad 
+unconditionally dereferences mOwnerContent at lines 800-806 when aTriggeringPrincipal is null and always at line 806.
+
+## Where it should have been established
+file: dom/base/Document.cpp
+function: Document::MaybeInitializeFinalizeFrameLoaders
+line: 10034-10037
+why it fails: the document keeps a queued strong RefPtr<nsFrameLoader> in mInitializableFrameLoaders and later calls 
+loader->ReallyStartLoading() without re-checking that the loader is still bound to an owner element; on paths where the 
+owning element is removed/destroyed after InitializeFrameLoader() but before the script runner runs, mOwnerContent can be 
+cleared while the loader remains queued, leading to CheckURILoad dereferencing a null mOwnerContent.
+
+## Hypothesis
+A frameloader can outlive its owner content between Document::InitializeFrameLoader enqueue and the later 
+MaybeInitializeFinalizeFrameLoaders callback, leaving mOwnerContent null when ReallyStartLoadingInternal re-checks the URI.
+
+## Would refute this
+If nsFrameLoader teardown guarantees it always removes itself from Document::mInitializableFrameLoaders before clearing 
+mOwnerContent, or if MaybeInitializeFinalizeFrameLoaders already filters out loaders with !mOwnerContent / mDestroyCalled.
+--- before/dom/base/Document.cpp        2026-10-11 20:43:22.465435795 +0000
++++ after/dom/base/Document.cpp 2026-10-11 20:43:39.365463189 +0000
+@@ -10034,6 +10034,12 @@
+     RefPtr<nsFrameLoader> loader = mInitializableFrameLoaders[0];
+     mInitializableFrameLoaders.RemoveElementAt(0);
+     MOZ_RELEASE_ASSERT(loader, "null frameloader in the array?");
++    // The loader can remain queued even if its owning element was destroyed
++    // (StartDestroy/SetOwnerContent(nullptr)) before this script runner fires.
++    // In that case, starting the load would dereference a null mOwnerContent.
++    if (NS_WARN_IF(loader->IsDead() || !loader->GetOwnerContent())) {
++      continue;
++    }
+     loader->ReallyStartLoading();
+   }
+ 
+COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 41, $0.36):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to '/data/FaultLocalizationIndustry/agent_results/bug_2007774_v4batch/trajectory.json'

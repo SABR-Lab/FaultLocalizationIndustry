@@ -1,0 +1,1828 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: ['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4.yaml']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The topmost frame whose file is in the repository —
+not a system library, not "[generated]", not "[exported header]". Name it
+as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1928724
+
+**Summary:** crash at null [@ nsFloatManager::PushState]
+
+**Component:** Core :: Layout: Block and Inline
+
+**Severity:** S3
+
+**Crash signature:** nsFloatManager::PushState
+
+**Crash reason:** `) /builds/worker/checkouts/gecko/js/src/vm/Interpreter.cpp:624:12`
+
+## Stack trace
+```
+#0   nsFloatManager::PushState(nsFloatManager::SavedState*)
+      layout/generic/nsFloatManager.cpp:410
+#1   nsBlockFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsBlockFrame.cpp:1560
+#2   mozilla::PresShell::DoReflow(nsIFrame*, bool, mozilla::OverflowChangedTracker*)
+      layout/base/PresShell.cpp:9986
+#3   mozilla::PresShell::ProcessReflowCommands(bool)
+      layout/base/PresShell.cpp:10156
+#4   DoFlushLayout
+      layout/base/PresShell.cpp:10203
+#5   mozilla::PresShell::DoFlushPendingNotifications(mozilla::ChangesToFlush)
+      layout/base/PresShell.cpp:4426
+#6   FlushPendingNotifications
+      dist/include/mozilla/PresShell.h   [exported header]:1456
+#7   mozilla::dom::Document::FlushPendingNotifications(mozilla::ChangesToFlush)
+      dom/base/Document.cpp:11284
+#8   FlushPendingNotifications
+      dom/base/Document.cpp:11216
+#9   nsIContent::GetPrimaryFrame(mozilla::FlushType)
+      dom/base/Element.cpp:273
+#10  mozilla::dom::Element::GetScrollContainerFrame(nsIFrame**, mozilla::FlushType)
+      dom/base/Element.cpp:670
+#11  mozilla::dom::Element::ScrollBy(mozilla::dom::ScrollToOptions const&)
+      dom/base/Element.cpp:868
+#12  mozilla::dom::Element_Binding::scrollBy(JSContext*, JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)
+      dom/bindings/./ElementBinding.cpp   [generated]:4717
+#13  bool mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::NormalThisPolicy, 
+mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)
+      dom/bindings/BindingUtils.cpp:3290
+#14  CallJSNative
+      js/src/vm/Interpreter.cpp:528
+#15  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      js/src/vm/Interpreter.cpp:624
+#16  InternalCall
+      js/src/vm/Interpreter.cpp:691
+#17  CallFromStack
+      js/src/vm/Interpreter.cpp:696
+#18  js::Interpret(JSContext*, js::RunState&)
+      js/src/vm/Interpreter.cpp:3325
+#19  MaybeEnterInterpreterTrampoline
+      js/src/vm/Interpreter.cpp:433
+#20  js::RunScript(JSContext*, js::RunState&)
+      js/src/vm/Interpreter.cpp:498
+#21  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      js/src/vm/Interpreter.cpp:656
+#22  InternalCall
+      js/src/vm/Interpreter.cpp:691
+#23  js::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, js::AnyInvokeArgs const&, 
+JS::MutableHandle<JS::Value>, js::CallReason)
+      js/src/vm/Interpreter.cpp:723
+#24  JS::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, JS::HandleValueArray const&, 
+JS::MutableHandle<JS::Value>)
+      js/src/vm/CallAndConstruct.cpp:119
+#25  mozilla::dom::EventHandlerNonNull::Call(mozilla::dom::BindingCallContext&, JS::Handle<JS::Value>, 
+mozilla::dom::Event&, JS::MutableHandle<JS::Value>, mozilla::ErrorResult&)
+      dom/bindings/./EventHandlerBinding.cpp   [generated]:65
+#26  void mozilla::dom::EventHandlerNonNull::Call<nsCOMPtr<mozilla::dom::EventTarget>>(nsCOMPtr<mozilla::dom::EventTarget> 
+const&, mozilla::dom::Event&, JS::MutableHandle<JS::Value>, mozilla::ErrorResult&, char const*, 
+mozilla::dom::CallbackObject::ExceptionHandling, JS::Realm*)
+      dist/include/mozilla/dom/EventHandlerBinding.h   [exported header]:82
+#27  mozilla::JSEventHandler::HandleEvent(mozilla::dom::Event*)
+      dom/events/JSEventHandler.cpp:200
+#28  mozilla::EventListenerManager::HandleEventSingleListener(mozilla::EventListenerManager::Listener*, nsAtom*, 
+mozilla::WidgetEvent*, mozilla::dom::Event*, mozilla::dom::EventTarget*, bool)
+      dom/events/EventListenerManager.cpp:1346
+#29  mozilla::EventListenerManager::HandleEventWithListenerArray(mozilla::EventListenerManager::ListenerArray*, nsAtom*, 
+mozilla::EventMessage, nsPresContext*, mozilla::WidgetEvent*, mozilla::dom::Event**, mozilla::dom::EventTarget*, bool)
+      dom/events/EventListenerManager.cpp:1663
+#30  mozilla::EventListenerManager::HandleEventInternal(nsPresContext*, mozilla::WidgetEvent*, mozilla::dom::Event**, 
+mozilla::dom::EventTarget*, nsEventStatus*, bool)
+      dom/events/EventListenerManager.cpp:1560
+#31  mozilla::EventTargetChainItem::HandleEvent(mozilla::EventChainPostVisitor&, mozilla::ELMCreationDetector&)
+      dom/events/EventDispatcher.cpp:365
+#32  mozilla::EventTargetChainItem::HandleEventTargetChain(nsTArray<mozilla::EventTargetChainItem>&, 
+mozilla::EventChainPostVisitor&, mozilla::EventDispatchingCallback*, mozilla::ELMCreationDetector&)
+      dom/events/EventDispatcher.cpp:606
+#33  mozilla::EventDispatcher::Dispatch(mozilla::dom::EventTarget*, nsPresContext*, mozilla::WidgetEvent*, 
+mozilla::dom::Event*, nsEventStatus*, mozilla::EventDispatchingCallback*, nsTArray<mozilla::dom::EventTarget*>*)
+      dom/events/EventDispatcher.cpp:1221
+#34  nsDocumentViewer::LoadComplete(nsresult)
+      layout/base/nsDocumentViewer.cpp:1032
+#35  nsDocShell::EndPageLoad(nsIWebProgress*, nsIChannel*, nsresult)
+      docshell/base/nsDocShell.cpp:6210
+#36  nsDocShell::OnStateChange(nsIWebProgress*, nsIRequest*, unsigned int, nsresult)
+      docshell/base/nsDocShell.cpp:5604
+#37  non-virtual thunk to nsDocShell::OnStateChange(nsIWebProgress*, nsIRequest*, unsigned int, nsresult) 
+/builds/worker/checkouts/gecko/docshell/base/nsDocShell.cpp
+#38  nsDocLoader::DoFireOnStateChange(nsIWebProgress*, nsIRequest*, int&, nsresult)
+      uriloader/base/nsDocLoader.cpp:1355
+#39  nsDocLoader::doStopDocumentLoad(nsIRequest*, nsresult)
+      uriloader/base/nsDocLoader.cpp:961
+#40  nsDocLoader::DocLoaderIsEmpty(bool, mozilla::Maybe<nsresult> const&)
+      uriloader/base/nsDocLoader.cpp:783
+#41  nsDocLoader::OnStopRequest(nsIRequest*, nsresult)
+      uriloader/base/nsDocLoader.cpp:666
+#42  nsDocShell::OnStopRequest(nsIRequest*, nsresult)
+      docshell/base/nsDocShell.cpp:13747
+#43  mozilla::net::nsLoadGroup::NotifyRemovalObservers(nsIRequest*, nsresult)
+      netwerk/base/nsLoadGroup.cpp:642
+#44  mozilla::net::nsLoadGroup::RemoveRequest(nsIRequest*, nsISupports*, nsresult)
+      netwerk/base/nsLoadGroup.cpp:536
+#45  DoUnblockOnload
+      dom/base/Document.cpp:12074
+#46  mozilla::dom::Document::UnblockOnload(bool)
+      dom/base/Document.cpp:12012
+#47  mozilla::dom::Document::DispatchContentLoadedEvents()
+      dom/base/Document.cpp:8436
+#48  operator()<>
+      dist/include/nsThreadUtils.h   [exported header]:1085
+#49  __invoke_impl<void, (lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/bits/invoke.
+h:60
+#50  __invoke<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/bits/invoke.
+h:95
+#51  __apply_impl<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/tuple:1678
+#52  apply<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/tuple:1687
+#53  apply<mozilla::dom::Document, void (mozilla::dom::Document::*)()>
+      dist/include/nsThreadUtils.h   [exported header]:1083
+#54  mozilla::detail::RunnableMethodImpl<mozilla::dom::Document*, void (mozilla::dom::Document::*)(), true, 
+(mozilla::RunnableKind)0>::Run()
+      dist/include/nsThreadUtils.h   [exported header]:1134
+#55  mozilla::RunnableTask::Run()
+      xpcom/threads/TaskController.cpp:618
+#56  mozilla::TaskController::DoExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> 
+const&)
+      xpcom/threads/TaskController.cpp:945
+#57  mozilla::TaskController::ExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> const&)
+      xpcom/threads/TaskController.cpp:768
+#58  mozilla::TaskController::ProcessPendingMTTask(bool)
+      xpcom/threads/TaskController.cpp:554
+#59  operator()
+      xpcom/threads/TaskController.cpp:268
+#60  mozilla::detail::RunnableFunction<mozilla::TaskController::TaskController()::$_0>::Run()
+      xpcom/threads/nsThreadUtils.h:548
+#61  nsThread::ProcessNextEvent(bool, bool*)
+      xpcom/threads/nsThread.cpp:1155
+#62  NS_ProcessNextEvent(nsIThread*, bool)
+      xpcom/threads/nsThreadUtils.cpp:480
+#63  mozilla::ipc::MessagePump::Run(base::MessagePump::Delegate*)
+      ipc/glue/MessagePump.cpp:85
+#64  RunInternal
+      ipc/chromium/src/base/message_loop.cc:369
+#65  RunHandler
+      ipc/chromium/src/base/message_loop.cc:362
+#66  MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:344
+#67  nsBaseAppShell::Run()
+      widget/nsBaseAppShell.cpp:148
+#68  nsAppShell::Run()
+      widget/gtk/nsAppShell.cpp:469
+#69  XRE_RunAppShell()
+      toolkit/xre/nsEmbedFunctions.cpp:651
+#70  RunInternal
+      ipc/chromium/src/base/message_loop.cc:369
+#71  RunHandler
+      ipc/chromium/src/base/message_loop.cc:362
+#72  MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:344
+#73  XRE_InitChildProcess(int, char**, XREChildData const*)
+      toolkit/xre/nsEmbedFunctions.cpp:586
+#74  main
+      browser/app/nsBrowserApp.cpp:397
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+
+Begin by reading the source line named by the topmost in-repository frame
+of the crash report. Do not write your plan file yet.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsFloatManager.cpp | sed -n '380,440p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   380    for (uint32_t i = 0; i < mFloats.Length(); ++i) {
+   381      NS_ASSERTION(
+   382          !frameSet.Contains(mFloats[i].mFrame),
+   383          "Frame region deletion was requested but we couldn't delete it");
+   384    }
+   385  #endif
+   386  
+   387    return NS_OK;
+   388  }
+   389  
+   390  void nsFloatManager::PushState(SavedState* aState) {
+   391    MOZ_ASSERT(aState, "Need a place to save state");
+   392  
+   393    // This is a cheap push implementation, which
+   394    // only saves the (x,y) and last frame in the mFrameInfoMap
+   395    // which is enough info to get us back to where we should be
+   396    // when pop is called.
+   397    //
+   398    // This push/pop mechanism is used to undo any
+   399    // floats that were added during the unconstrained reflow
+   400    // in nsBlockReflowContext::DoReflowBlock(). (See bug 96736)
+   401    //
+   402    // It should also be noted that the state for mFloatDamage is
+   403    // intentionally not saved or restored in PushState() and PopState(),
+   404    // since that could lead to bugs where damage is missed/dropped when
+   405    // we move from position A to B (during the intermediate incremental
+   406    // reflow mentioned above) and then from B to C during the subsequent
+   407    // reflow. In the typical case A and C will be the same, but not always.
+   408    // Allowing mFloatDamage to accumulate the damage incurred during both
+   409    // reflows ensures that nothing gets missed.
+   410    aState->mLineLeft = mLineLeft;
+   411    aState->mBlockStart = mBlockStart;
+   412    aState->mPushedLeftFloatPastBreak = mPushedLeftFloatPastBreak;
+   413    aState->mPushedRightFloatPastBreak = mPushedRightFloatPastBreak;
+   414    aState->mSplitLeftFloatAcrossBreak = mSplitLeftFloatAcrossBreak;
+   415    aState->mSplitRightFloatAcrossBreak = mSplitRightFloatAcrossBreak;
+   416    aState->mFloatInfoCount = mFloats.Length();
+   417  }
+   418  
+   419  void nsFloatManager::PopState(SavedState* aState) {
+   420    MOZ_ASSERT(aState, "No state to restore?");
+   421  
+   422    mLineLeft = aState->mLineLeft;
+   423    mBlockStart = aState->mBlockStart;
+   424    mPushedLeftFloatPastBreak = aState->mPushedLeftFloatPastBreak;
+   425    mPushedRightFloatPastBreak = aState->mPushedRightFloatPastBreak;
+   426    mSplitLeftFloatAcrossBreak = aState->mSplitLeftFloatAcrossBreak;
+   427    mSplitRightFloatAcrossBreak = aState->mSplitRightFloatAcrossBreak;
+   428  
+   429    NS_ASSERTION(aState->mFloatInfoCount <= mFloats.Length(),
+   430                 "somebody misused PushState/PopState");
+   431    mFloats.TruncateLength(aState->mFloatInfoCount);
+   432  }
+   433  
+   434  nscoord nsFloatManager::LowestFloatBStart() const {
+   435    if (mPushedLeftFloatPastBreak || mPushedRightFloatPastBreak) {
+   436      return nscoord_MAX;
+   437    }
+   438    if (!HasAnyFloats()) {
+   439      return nscoord_MIN;
+   440    }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '1530,1595p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1530    auto getClampPosition = [&](uint32_t aClampCount) -> BalanceTarget {
+  1531      MOZ_ASSERT(aClampCount < mLines.size());
+  1532      auto iter = mLines.begin();
+  1533      for (uint32_t i = 0; i < aClampCount; i++) {
+  1534        ++iter;
+  1535      }
+  1536      nsIFrame* firstChild = iter->mFirstChild;
+  1537      if (!firstChild) {
+  1538        return BalanceTarget{};
+  1539      }
+  1540      nsIContent* content = firstChild->GetContent();
+  1541      if (!content) {
+  1542        return BalanceTarget{};
+  1543      }
+  1544      int32_t offset = 0;
+  1545      if (firstChild->IsTextFrame()) {
+  1546        auto* textFrame = static_cast<nsTextFrame*>(firstChild);
+  1547        offset = textFrame->GetContentOffset();
+  1548      }
+  1549      return BalanceTarget{content, offset, iter.get()->BStart()};
+  1550    };
+  1551  
+  1552    // "balancing" is implemented by shortening the effective inline-size of the
+  1553    // lines, so that content will tend to be pushed down to fill later lines of
+  1554    // the block. `balanceInset` is the current amount of "inset" to apply, and
+  1555    // `balanceStep` is the increment to adjust it by for the next iteration.
+  1556    nscoord balanceStep = 0;
+  1557  
+  1558    // text-wrap: balance loop, executed only once if balancing is not required.
+  1559    nsReflowStatus reflowStatus;
+  1560    TrialReflowState trialState(consumedBSize, effectiveContentBoxBSize,
+  1561                                needFloatManager);
+  1562    while (true) {
+  1563      // Save the initial floatManager state for repeated trial reflows.
+  1564      // We'll restore (and re-save) the initial state each time we repeat the
+  1565      // reflow.
+  1566      nsFloatManager::SavedState floatManagerState;
+  1567      aReflowInput.mFloatManager->PushState(&floatManagerState);
+  1568  
+  1569      aMetrics = ReflowOutput(aMetrics.GetWritingMode());
+  1570      reflowStatus =
+  1571          TrialReflow(aPresContext, aMetrics, aReflowInput, trialState);
+  1572  
+  1573      // Do we need to start a `text-wrap: balance` iteration?
+  1574      if (tryBalance) {
+  1575        tryBalance = false;
+  1576        // Don't try to balance an incomplete block, or if we had to use an
+  1577        // overflow-wrap break position in the initial reflow.
+  1578        if (!reflowStatus.IsFullyComplete() || trialState.mUsedOverflowWrap) {
+  1579          break;
+  1580        }
+  1581        balanceTarget.mOffset =
+  1582            countLinesUpTo(StaticPrefs::layout_css_text_wrap_balance_limit());
+  1583        if (balanceTarget.mOffset < 2) {
+  1584          // If there are less than 2 lines, or the number exceeds the limit,
+  1585          // no balancing is needed; just break from the balance loop.
+  1586          break;
+  1587        }
+  1588        balanceTarget.mBlockCoord = mLines.back()->BEnd();
+  1589        // Initialize the amount of inset to try, and the iteration step size.
+  1590        balanceStep = aReflowInput.ComputedISize() / balanceTarget.mOffset;
+  1591        trialState.ResetForBalance(balanceStep);
+  1592        balanceStep /= 2;
+  1593  
+  1594        // If -webkit-line-clamp is in effect, then we need to maintain the
+  1595        // content location at which clamping occurs, rather than the total
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '1595,1645p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1595        // content location at which clamping occurs, rather than the total
+  1596        // number of lines in the block.
+  1597        if (StaticPrefs::layout_css_text_wrap_balance_after_clamp_enabled() &&
+  1598            IsLineClampRoot(this)) {
+  1599          uint32_t lineClampCount = aReflowInput.mStyleDisplay->mWebkitLineClamp;
+  1600          if (uint32_t(balanceTarget.mOffset) > lineClampCount) {
+  1601            auto t = getClampPosition(lineClampCount);
+  1602            if (t.mContent) {
+  1603              balanceTarget = t;
+  1604            }
+  1605          }
+  1606        }
+  1607  
+  1608        // Restore initial floatManager state for a new trial with updated inset.
+  1609        aReflowInput.mFloatManager->PopState(&floatManagerState);
+  1610        continue;
+  1611      }
+  1612  
+  1613      // Helper to determine whether the current trial succeeded (i.e. was able
+  1614      // to fit the content into the expected number of lines).
+  1615      auto trialSucceeded = [&]() -> bool {
+  1616        if (!reflowStatus.IsFullyComplete() || trialState.mUsedOverflowWrap) {
+  1617          return false;
+  1618        }
+  1619        if (balanceTarget.mContent) {
+  1620          auto t = getClampPosition(aReflowInput.mStyleDisplay->mWebkitLineClamp);
+  1621          return t == balanceTarget;
+  1622        }
+  1623        int32_t numLines =
+  1624            countLinesUpTo(StaticPrefs::layout_css_text_wrap_balance_limit());
+  1625        return numLines == balanceTarget.mOffset &&
+  1626               mLines.back()->BEnd() == balanceTarget.mBlockCoord;
+  1627      };
+  1628  
+  1629      // If we're in the process of a balance operation, check whether we've
+  1630      // inset by too much and either increase or reduce the inset for the next
+  1631      // iteration.
+  1632      if (balanceStep > 0) {
+  1633        if (trialSucceeded()) {
+  1634          trialState.ResetForBalance(balanceStep);
+  1635        } else {
+  1636          trialState.ResetForBalance(-balanceStep);
+  1637        }
+  1638        balanceStep /= 2;
+  1639  
+  1640        aReflowInput.mFloatManager->PopState(&floatManagerState);
+  1641        continue;
+  1642      }
+  1643  
+  1644      // If we were attempting to balance, check whether the final iteration was
+  1645      // successful, and if not, back up by one step.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '1645,1705p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1645      // successful, and if not, back up by one step.
+  1646      if (balanceTarget.mOffset >= 0) {
+  1647        if (!trialState.mInset || trialSucceeded()) {
+  1648          break;
+  1649        }
+  1650        trialState.ResetForBalance(-1);
+  1651  
+  1652        aReflowInput.mFloatManager->PopState(&floatManagerState);
+  1653        continue;
+  1654      }
+  1655  
+  1656      // If we reach here, no balancing was required, so just exit; we don't
+  1657      // reset (pop) the floatManager state because this is the reflow we're
+  1658      // going to keep. So the saved state is just dropped.
+  1659      break;
+  1660    }  // End of text-wrap: balance retry loop
+  1661  
+  1662    // If the block direction is right-to-left, we need to update the bounds of
+  1663    // lines that were placed relative to mContainerSize during reflow, as
+  1664    // we typically do not know the true container size until we've reflowed all
+  1665    // its children. So we use a dummy mContainerSize during reflow (see
+  1666    // BlockReflowState's constructor) and then fix up the positions of the
+  1667    // lines here, once the final block size is known.
+  1668    //
+  1669    // Note that writing-mode:vertical-rl is the only case where the block
+  1670    // logical direction progresses in a negative physical direction, and
+  1671    // therefore block-dir coordinate conversion depends on knowing the width
+  1672    // of the coordinate space in order to translate between the logical and
+  1673    // physical origins.
+  1674    if (aReflowInput.GetWritingMode().IsVerticalRL()) {
+  1675      nsSize containerSize = aMetrics.PhysicalSize();
+  1676      nscoord deltaX = containerSize.width - trialState.mContainerWidth;
+  1677      if (deltaX != 0) {
+  1678        // We compute our lines and markers' overflow areas later in
+  1679        // ComputeOverflowAreas(), so we don't need to adjust their overflow areas
+  1680        // here.
+  1681        const nsPoint physicalDelta(deltaX, 0);
+  1682        for (auto& line : Lines()) {
+  1683          UpdateLineContainerSize(&line, containerSize);
+  1684        }
+  1685        trialState.mFcBounds.Clear();
+  1686        if (nsFrameList* floats = GetFloats()) {
+  1687          for (nsIFrame* f : *floats) {
+  1688            f->MovePositionBy(physicalDelta);
+  1689            ConsiderChildOverflow(trialState.mFcBounds, f);
+  1690          }
+  1691        }
+  1692        if (nsFrameList* markerList = GetOutsideMarkerList()) {
+  1693          for (nsIFrame* f : *markerList) {
+  1694            f->MovePositionBy(physicalDelta);
+  1695          }
+  1696        }
+  1697        if (nsFrameList* overflowContainers = GetOverflowContainers()) {
+  1698          trialState.mOcBounds.Clear();
+  1699          for (nsIFrame* f : *overflowContainers) {
+  1700            f->MovePositionBy(physicalDelta);
+  1701            ConsiderChildOverflow(trialState.mOcBounds, f);
+  1702          }
+  1703        }
+  1704      }
+  1705    }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+rg -n "needFloatManager" layout/generic/nsBlockFrame.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 2: rg: not found
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "needFloatManager" -n layout/generic/nsBlockFrame.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+1473:  bool needFloatManager = nsBlockFrame::BlockNeedsFloatManager(this);
+1474:  if (needFloatManager) {
+1561:                              needFloatManager);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '1455,1485p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1455  
+  1456    // OK, some lines may be reflowed. Blow away any saved line cursor
+  1457    // because we may invalidate the nondecreasing
+  1458    // overflowArea.InkOverflow().y/yMost invariant, and we may even
+  1459    // delete the line with the line cursor.
+  1460    ClearLineCursors();
+  1461  
+  1462    // See comment below about oldSize. Use *only* for the
+  1463    // abs-pos-containing-block-size-change optimization!
+  1464    nsSize oldSize = GetSize();
+  1465  
+  1466    // Should we create a float manager?
+  1467    nsAutoFloatManager autoFloatManager(const_cast<ReflowInput&>(aReflowInput));
+  1468  
+  1469    // XXXldb If we start storing the float manager in the frame rather
+  1470    // than keeping it around only during reflow then we should create it
+  1471    // only when there are actually floats to manage.  Otherwise things
+  1472    // like tables will gain significant bloat.
+  1473    bool needFloatManager = nsBlockFrame::BlockNeedsFloatManager(this);
+  1474    if (needFloatManager) {
+  1475      autoFloatManager.CreateFloatManager(aPresContext);
+  1476    }
+  1477  
+  1478    if (HasAnyStateBits(NS_BLOCK_NEEDS_BIDI_RESOLUTION) &&
+  1479        PresContext()->BidiEnabled()) {
+  1480      static_cast<nsBlockFrame*>(FirstContinuation())->ResolveBidi();
+  1481    }
+  1482  
+  1483    // Whether to apply text-wrap: balance behavior.
+  1484    bool tryBalance =
+  1485        StyleText()->mTextWrapStyle == StyleTextWrapStyle::Balance &&
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsAutoFloatManager.h | sed -n '1,200p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+nl: layout/generic/nsAutoFloatManager.h: No such file or directory
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -R -n "class nsAutoFloatManager" layout/generic | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/nsFloatManager.h:439:class nsAutoFloatManager {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsFloatManager.h | sed -n '420,520p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   420  
+   421    // Did we split a float, with part of it needing to be pushed to the
+   422    // next page/column.  This means that any 'clear' needs to continue to
+   423    // the next page/column.
+   424    bool mSplitLeftFloatAcrossBreak;
+   425    bool mSplitRightFloatAcrossBreak;
+   426  
+   427    static int32_t sCachedFloatManagerCount;
+   428    static void* sCachedFloatManagers[NS_FLOAT_MANAGER_CACHE_SIZE];
+   429  
+   430    nsFloatManager(const nsFloatManager&) = delete;
+   431    void operator=(const nsFloatManager&) = delete;
+   432  };
+   433  
+   434  /**
+   435   * A helper class to manage maintenance of the float manager during
+   436   * nsBlockFrame::Reflow. It automatically restores the old float
+   437   * manager in the reflow input when the object goes out of scope.
+   438   */
+   439  class nsAutoFloatManager {
+   440    using ReflowInput = mozilla::ReflowInput;
+   441  
+   442   public:
+   443    explicit nsAutoFloatManager(ReflowInput& aReflowInput)
+   444        : mReflowInput(aReflowInput), mOld(nullptr) {}
+   445  
+   446    ~nsAutoFloatManager();
+   447  
+   448    /**
+   449     * Create a new float manager for the specified frame. This will
+   450     * `remember' the old float manager, and install the new float
+   451     * manager in the reflow input.
+   452     */
+   453    void CreateFloatManager(nsPresContext* aPresContext);
+   454  
+   455   protected:
+   456    ReflowInput& mReflowInput;
+   457    mozilla::UniquePtr<nsFloatManager> mNew;
+   458  
+   459    // A non-owning pointer, which points to the object owned by
+   460    // nsAutoFloatManager::mNew.
+   461    nsFloatManager* mOld;
+   462  };
+   463  
+   464  #endif /* !defined(nsFloatManager_h_) */
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "nsAutoFloatManager::~nsAutoFloatManager" -R layout/generic/nsFloatManager.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+2968:nsAutoFloatManager::~nsAutoFloatManager() {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsFloatManager.cpp | sed -n '2950,2995p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  2950  
+  2951    // Convert aShapeMargin to dev pixels, convert that into 5x-dev-pixel
+  2952    // space, then clamp to MAX_MARGIN_5X_FLOAT.
+  2953    float shapeMarginDevPixels5X =
+  2954        5.0f * NSAppUnitsToFloatPixels(aShapeMargin, aAppUnitsPerDevPixel);
+  2955    NS_WARNING_ASSERTION(shapeMarginDevPixels5X <= MAX_MARGIN_5X_FLOAT,
+  2956                         "shape-margin is too large and is being clamped.");
+  2957  
+  2958    // We calculate a minimum in float space, which takes care of any overflow
+  2959    // or infinity that may have occurred earlier from multiplication of
+  2960    // too-large aShapeMargin values.
+  2961    float usedMargin5XFloat =
+  2962        std::min(shapeMarginDevPixels5X, MAX_MARGIN_5X_FLOAT);
+  2963    return (dfType)NSToIntRound(usedMargin5XFloat);
+  2964  }
+  2965  
+  2966  //----------------------------------------------------------------------
+  2967  
+  2968  nsAutoFloatManager::~nsAutoFloatManager() {
+  2969    // Restore the old float manager in the reflow input if necessary.
+  2970    if (mNew) {
+  2971  #ifdef DEBUG
+  2972      if (nsBlockFrame::gNoisyFloatManager) {
+  2973        printf("restoring old float manager %p\n", mOld);
+  2974      }
+  2975  #endif
+  2976  
+  2977      mReflowInput.mFloatManager = mOld;
+  2978  
+  2979  #ifdef DEBUG
+  2980      if (nsBlockFrame::gNoisyFloatManager) {
+  2981        if (mOld) {
+  2982          mReflowInput.mFrame->ListTag(stdout);
+  2983          printf(": float manager %p after reflow\n", mOld);
+  2984          mOld->List(stdout);
+  2985        }
+  2986      }
+  2987  #endif
+  2988    }
+  2989  }
+  2990  
+  2991  void nsAutoFloatManager::CreateFloatManager(nsPresContext* aPresContext) {
+  2992    MOZ_ASSERT(!mNew, "Redundant call to CreateFloatManager!");
+  2993  
+  2994    // Create a new float manager and install it in the reflow
+  2995    // input. `Remember' the old float manager so we can restore it
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsFloatManager.cpp | sed -n '2990,3045p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  2990  
+  2991  void nsAutoFloatManager::CreateFloatManager(nsPresContext* aPresContext) {
+  2992    MOZ_ASSERT(!mNew, "Redundant call to CreateFloatManager!");
+  2993  
+  2994    // Create a new float manager and install it in the reflow
+  2995    // input. `Remember' the old float manager so we can restore it
+  2996    // later.
+  2997    mNew = MakeUnique<nsFloatManager>(aPresContext->PresShell(),
+  2998                                      mReflowInput.GetWritingMode());
+  2999  
+  3000  #ifdef DEBUG
+  3001    if (nsBlockFrame::gNoisyFloatManager) {
+  3002      printf("constructed new float manager %p (replacing %p)\n", mNew.get(),
+  3003             mReflowInput.mFloatManager);
+  3004    }
+  3005  #endif
+  3006  
+  3007    // Set the float manager in the existing reflow input.
+  3008    mOld = mReflowInput.mFloatManager;
+  3009    mReflowInput.mFloatManager = mNew.get();
+  3010  }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "needFloatManager" -n layout/generic/nsBlockFrame.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+1473:  bool needFloatManager = nsBlockFrame::BlockNeedsFloatManager(this);
+1474:  if (needFloatManager) {
+1561:                              needFloatManager);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "struct TrialReflowState" -n layout/generic/nsBlockFrame.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -R -n "TrialReflowState" layout/generic/nsBlockFrame.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+1560:  TrialReflowState trialState(consumedBSize, effectiveContentBoxBSize,
+1862:                                         TrialReflowState& aTrialState) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '1760,1905p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1760        }
+  1761      } else {
+  1762        LogicalSize containingBlockSize =
+  1763            CalculateContainingBlockSizeForAbsolutes(parentWM, aReflowInput,
+  1764                                                     aMetrics.Size(parentWM));
+  1765  
+  1766        // Mark frames that depend on changes we just made to this frame as dirty:
+  1767        // Now we can assume that the padding edge hasn't moved.
+  1768        // We need to reflow the absolutes if one of them depends on
+  1769        // its placeholder position, or the containing block size in a
+  1770        // direction in which the containing block size might have
+  1771        // changed.
+  1772  
+  1773        // XXX "width" and "height" in this block will become ISize and BSize
+  1774        // when nsAbsoluteContainingBlock is logicalized
+  1775        bool cbWidthChanged = aMetrics.Width() != oldSize.width;
+  1776        bool isRoot = !GetContent()->GetParent();
+  1777        // If isRoot and we have auto height, then we are the initial
+  1778        // containing block and the containing block height is the
+  1779        // viewport height, which can't change during incremental
+  1780        // reflow.
+  1781        bool cbHeightChanged =
+  1782            !(isRoot && NS_UNCONSTRAINEDSIZE == aReflowInput.ComputedHeight()) &&
+  1783            aMetrics.Height() != oldSize.height;
+  1784  
+  1785        nsRect containingBlock(nsPoint(0, 0),
+  1786                               containingBlockSize.GetPhysicalSize(parentWM));
+  1787        AbsPosReflowFlags flags = AbsPosReflowFlags::ConstrainHeight;
+  1788        if (cbWidthChanged) {
+  1789          flags |= AbsPosReflowFlags::CBWidthChanged;
+  1790        }
+  1791        if (cbHeightChanged) {
+  1792          flags |= AbsPosReflowFlags::CBHeightChanged;
+  1793        }
+  1794        // Setup the line cursor here to optimize line searching for
+  1795        // calculating hypothetical position of absolutely-positioned
+  1796        // frames.
+  1797        SetupLineCursorForQuery();
+  1798        absoluteContainer->Reflow(this, aPresContext, aReflowInput, reflowStatus,
+  1799                                  containingBlock, flags,
+  1800                                  &aMetrics.mOverflowAreas);
+  1801      }
+  1802    }
+  1803  
+  1804    FinishAndStoreOverflow(&aMetrics, aReflowInput.mStyleDisplay);
+  1805  
+  1806    aStatus = reflowStatus;
+  1807  
+  1808  #ifdef DEBUG
+  1809    // Between when we drain pushed floats and when we complete reflow,
+  1810    // we're allowed to have multiple continuations of the same float on
+  1811    // our floats list, since a first-in-flow might get pushed to a later
+  1812    // continuation of its containing block.  But it's not permitted
+  1813    // outside that time.
+  1814    nsLayoutUtils::AssertNoDuplicateContinuations(
+  1815        this, GetChildList(FrameChildListID::Float));
+  1816  
+  1817    if (gNoisyReflow) {
+  1818      IndentBy(stdout, gNoiseIndent);
+  1819      ListTag(stdout);
+  1820      printf(": status=%s metrics=%d,%d carriedMargin=%d",
+  1821             ToString(aStatus).c_str(), aMetrics.ISize(parentWM),
+  1822             aMetrics.BSize(parentWM), aMetrics.mCarriedOutBEndMargin.Get());
+  1823      if (HasOverflowAreas()) {
+  1824        printf(" overflow-vis={%d,%d,%d,%d}", aMetrics.InkOverflow().x,
+  1825               aMetrics.InkOverflow().y, aMetrics.InkOverflow().width,
+  1826               aMetrics.InkOverflow().height);
+  1827        printf(" overflow-scr={%d,%d,%d,%d}", aMetrics.ScrollableOverflow().x,
+  1828               aMetrics.ScrollableOverflow().y,
+  1829               aMetrics.ScrollableOverflow().width,
+  1830               aMetrics.ScrollableOverflow().height);
+  1831      }
+  1832      printf("\n");
+  1833    }
+  1834  
+  1835    if (gLameReflowMetrics) {
+  1836      PRTime end = PR_Now();
+  1837  
+  1838      int32_t ectc = nsLineBox::GetCtorCount();
+  1839      int32_t numLines = mLines.size();
+  1840      if (!numLines) {
+  1841        numLines = 1;
+  1842      }
+  1843      PRTime delta, perLineDelta, lines;
+  1844      lines = int64_t(numLines);
+  1845      delta = end - start;
+  1846      perLineDelta = delta / lines;
+  1847  
+  1848      ListTag(stdout);
+  1849      char buf[400];
+  1850      SprintfLiteral(buf,
+  1851                     ": %" PRId64 " elapsed (%" PRId64
+  1852                     " per line) (%d lines; %d new lines)",
+  1853                     delta, perLineDelta, numLines, ectc - ctc);
+  1854      printf("%s\n", buf);
+  1855    }
+  1856  #endif
+  1857  }
+  1858  
+  1859  nsReflowStatus nsBlockFrame::TrialReflow(nsPresContext* aPresContext,
+  1860                                           ReflowOutput& aMetrics,
+  1861                                           const ReflowInput& aReflowInput,
+  1862                                           TrialReflowState& aTrialState) {
+  1863  #ifdef DEBUG
+  1864    // Between when we drain pushed floats and when we complete reflow,
+  1865    // we're allowed to have multiple continuations of the same float on
+  1866    // our floats list, since a first-in-flow might get pushed to a later
+  1867    // continuation of its containing block.  But it's not permitted
+  1868    // outside that time.
+  1869    nsLayoutUtils::AssertNoDuplicateContinuations(
+  1870        this, GetChildList(FrameChildListID::Float));
+  1871  #endif
+  1872  
+  1873    // ALWAYS drain overflow. We never want to leave the previnflow's
+  1874    // overflow lines hanging around; block reflow depends on the
+  1875    // overflow line lists being cleared out between reflow passes.
+  1876    DrainOverflowLines();
+  1877  
+  1878    // Clear any existing -webkit-line-clamp ellipsis if we're reflowing the
+  1879    // line-clamp root.
+  1880    if (IsLineClampRoot(this)) {
+  1881      ClearLineClampEllipsis();
+  1882    }
+  1883  
+  1884    bool blockStartMarginRoot, blockEndMarginRoot;
+  1885    IsMarginRoot(&blockStartMarginRoot, &blockEndMarginRoot);
+  1886  
+  1887    BlockReflowState state(aReflowInput, aPresContext, this, blockStartMarginRoot,
+  1888                           blockEndMarginRoot, aTrialState.mNeedFloatManager,
+  1889                           aTrialState.mConsumedBSize,
+  1890                           aTrialState.mEffectiveContentBoxBSize,
+  1891                           aTrialState.mInset);
+  1892  
+  1893    // Handle paginated overflow (see nsContainerFrame.h)
+  1894    nsReflowStatus ocStatus;
+  1895    if (GetPrevInFlow()) {
+  1896      ReflowOverflowContainerChildren(
+  1897          aPresContext, aReflowInput, aTrialState.mOcBounds,
+  1898          ReflowChildFlags::Default, ocStatus, DefaultChildFrameMerge,
+  1899          Some(state.ContainerSize()));
+  1900    }
+  1901  
+  1902    // Now that we're done cleaning up our overflow container lists, we can
+  1903    // give |state| its nsOverflowContinuationTracker.
+  1904    nsOverflowContinuationTracker tracker(this, false);
+  1905    state.mOverflowTracker = &tracker;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -R -n "class TrialReflowState" layout/generic/nsBlockFrame.cpp layout/generic/nsBlockFrame.h | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "TrialReflowState" layout/generic/nsBlockFrame.h | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+563:  struct TrialReflowState {
+581:    TrialReflowState(nscoord aConsumedBSize, nscoord aEffectiveContentBoxBSize,
+612:                             TrialReflowState& aTrialState);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.h | sed -n '540,640p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   540     * display correctly on native widgets in OSs with Bidi support
+   541     * @param aPresContext the pres context
+   542     * @return whether the frame is a BIDI form control
+   543     */
+   544    bool IsVisualFormControl(nsPresContext* aPresContext);
+   545  
+   546    /** Whether this block has an effective align-content property */
+   547    bool IsAligned() const {
+   548      return StylePosition()->mAlignContent.primary !=
+   549             mozilla::StyleAlignFlags::NORMAL;
+   550    }
+   551  
+   552    nscoord GetAlignContentShift() const {
+   553      return IsAligned() ? GetProperty(AlignContentShift()) : 0;
+   554    }
+   555  
+   556    /**
+   557     * For text-wrap:balance, we iteratively try reflowing with adjusted inline
+   558     * size to find the "best" result (the tightest size that can be applied
+   559     * without increasing the total line count of the block).
+   560     * This record is used to manage the state of these "trial reflows", and
+   561     * return results from the final trial.
+   562     */
+   563    struct TrialReflowState {
+   564      // Values pre-computed at start of Reflow(), constant across trials.
+   565      const nscoord mConsumedBSize;
+   566      const nscoord mEffectiveContentBoxBSize;
+   567      bool mNeedFloatManager;
+   568      // [out] Whether reflowing resulted in use of an overflow-wrap break.
+   569      bool mUsedOverflowWrap = false;
+   570      // Settings for the current trial.
+   571      bool mBalancing = false;
+   572      nscoord mInset = 0;
+   573      // Results computed during the trial reflow. Values from the final trial
+   574      // will be used by the remainder of Reflow().
+   575      mozilla::OverflowAreas mOcBounds;
+   576      mozilla::OverflowAreas mFcBounds;
+   577      nscoord mBlockEndEdgeOfChildren = 0;
+   578      nscoord mContainerWidth = 0;
+   579  
+   580      // Initialize for the initial trial reflow, with zero inset.
+   581      TrialReflowState(nscoord aConsumedBSize, nscoord aEffectiveContentBoxBSize,
+   582                       bool aNeedFloatManager)
+   583          : mConsumedBSize(aConsumedBSize),
+   584            mEffectiveContentBoxBSize(aEffectiveContentBoxBSize),
+   585            mNeedFloatManager(aNeedFloatManager) {}
+   586  
+   587      // Adjust the inset amount, and reset state for a new trial.
+   588      void ResetForBalance(nscoord aInsetDelta) {
+   589        // Tells the reflow-lines loop we must consider all lines "dirty" (as we
+   590        // are modifying the effective inline-size to be used).
+   591        mBalancing = true;
+   592        // Adjust inset to apply.
+   593        mInset += aInsetDelta;
+   594        // Re-initialize state that the reflow loop will compute.
+   595        mOcBounds.Clear();
+   596        mFcBounds.Clear();
+   597        mBlockEndEdgeOfChildren = 0;
+   598        mContainerWidth = 0;
+   599        mUsedOverflowWrap = false;
+   600      }
+   601    };
+   602  
+   603    /**
+   604     * Internal helper for Reflow(); may be called repeatedly during a single
+   605     * Reflow() in order to implement text-wrap:balance.
+   606     * This method applies aTrialState.mInset during line-breaking to reduce
+   607     * the effective available inline-size (without affecting alignment).
+   608     */
+   609    nsReflowStatus TrialReflow(nsPresContext* aPresContext,
+   610                               ReflowOutput& aMetrics,
+   611                               const ReflowInput& aReflowInput,
+   612                               TrialReflowState& aTrialState);
+   613  
+   614   public:
+   615    /**
+   616     * Helper function for the frame ctor to register a ::marker frame.
+   617     */
+   618    void SetMarkerFrameForListItem(nsIFrame* aMarkerFrame);
+   619  
+   620    /**
+   621     * Does all the real work for removing aDeletedFrame
+   622     * -- finds the line containing aDeletedFrame
+   623     * -- removes all aDeletedFrame next-in-flows (or all continuations,
+   624     * if REMOVE_FIXED_CONTINUATIONS is given)
+   625     * -- marks lines dirty as needed
+   626     * -- marks textruns dirty (unless FRAMES_ARE_EMPTY is given, in which
+   627     * case textruns do not need to be dirtied)
+   628     * -- destroys all removed frames
+   629     */
+   630    enum { REMOVE_FIXED_CONTINUATIONS = 0x02, FRAMES_ARE_EMPTY = 0x04 };
+   631    void DoRemoveFrame(DestroyContext&, nsIFrame* aDeletedFrame, uint32_t aFlags);
+   632  
+   633    void ReparentFloats(nsIFrame* aFirstFrame, nsBlockFrame* aOldParent,
+   634                        bool aReparentSiblings);
+   635  
+   636    bool ComputeCustomOverflow(mozilla::OverflowAreas&) override;
+   637  
+   638    void UnionChildOverflow(mozilla::OverflowAreas&, bool aAsIfScrolled) override;
+   639  
+   640    /**
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -R -n "PushState(\&floatManagerState" -n layout/generic/nsBlockFrame.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+1567:    aReflowInput.mFloatManager->PushState(&floatManagerState);
+4489:        aState.FloatManager()->PushState(&floatManagerState);
+4859:        aState.FloatManager()->PushState(&floatManagerState);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '4465,4510p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  4465        // again (and replace childReflowInput) we'll be reflowing it
+  4466        // again in the same fragment as the previous time.
+  4467        childReflowInput->mFlags.mMovedBlockFragments = true;
+  4468      }
+  4469  
+  4470      nsFloatManager::SavedState floatManagerState;
+  4471      nsReflowStatus frameReflowStatus;
+  4472      do {
+  4473        if (floatAvailableSpace.HasFloats()) {
+  4474          // Set if floatAvailableSpace.HasFloats() is true for any
+  4475          // iteration of the loop.
+  4476          aLine->SetLineIsImpactedByFloat(true);
+  4477        }
+  4478  
+  4479        // We might need to store into mDiscoveredClearance later if it's
+  4480        // currently null; we want to overwrite any writes that
+  4481        // brc.ReflowBlock() below does, so we need to remember now
+  4482        // whether it's empty.
+  4483        const bool shouldStoreClearance =
+  4484            aState.mReflowInput.mDiscoveredClearance &&
+  4485            !*aState.mReflowInput.mDiscoveredClearance;
+  4486  
+  4487        // Reflow the block into the available space
+  4488        if (mayNeedRetry || floatAvoidingBlock) {
+  4489          aState.FloatManager()->PushState(&floatManagerState);
+  4490        }
+  4491  
+  4492        if (mayNeedRetry) {
+  4493          childReflowInput->mDiscoveredClearance = &clearanceFrame;
+  4494        } else if (!applyBStartMargin) {
+  4495          childReflowInput->mDiscoveredClearance =
+  4496              aState.mReflowInput.mDiscoveredClearance;
+  4497        }
+  4498  
+  4499        frameReflowStatus.Reset();
+  4500        brc.ReflowBlock(availSpace, applyBStartMargin, aState.mPrevBEndMargin,
+  4501                        clearance, aLine.get(), *childReflowInput,
+  4502                        frameReflowStatus, aState);
+  4503  
+  4504        if (frameReflowStatus.IsInlineBreakBefore()) {
+  4505          // No need to retry this loop if there is a break opportunity before the
+  4506          // child block.
+  4507          break;
+  4508        }
+  4509  
+  4510        // Now the block has a height.  Using that height, get the
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+cat layout/generic/nsFloatManager.cpp | sed -n '404,414p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  // since that could lead to bugs where damage is missed/dropped when
+  // we move from position A to B (during the intermediate incremental
+  // reflow mentioned above) and then from B to C during the subsequent
+  // reflow. In the typical case A and C will be the same, but not always.
+  // Allowing mFloatDamage to accumulate the damage incurred during both
+  // reflows ensures that nothing gets missed.
+  aState->mLineLeft = mLineLeft;
+  aState->mBlockStart = mBlockStart;
+  aState->mPushedLeftFloatPastBreak = mPushedLeftFloatPastBreak;
+  aState->mPushedRightFloatPastBreak = mPushedRightFloatPastBreak;
+  aState->mSplitLeftFloatAcrossBreak = mSplitLeftFloatAcrossBreak;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: aReflowInput.mFloatManager is non-null at the point nsBlockFrame::Reflow calls 
+aReflowInput.mFloatManager->PushState(&floatManagerState)
+evidence: frame #0 layout/generic/nsFloatManager.cpp:410 is executing `aState->mLineLeft = mLineLeft;` after being called 
+from frame #1 layout/generic/nsBlockFrame.cpp:1567 `aReflowInput.mFloatManager->PushState(&floatManagerState);` in a 
+null-deref crash report “crash at null [@ nsFloatManager::PushState]”
+
+## Where it should have been established
+file: layout/generic/nsBlockFrame.cpp
+function: nsBlockFrame::Reflow
+line: 1567
+why it fails: in the text-wrap:balance trial-reflow loop, we unconditionally call PushState on aReflowInput.mFloatManager 
+even when needFloatManager is false, in which case nsAutoFloatManager never created/installed a float manager so 
+mFloatManager can still be null
+
+## Hypothesis
+text-wrap:balance introduced an unconditional float-manager PushState/PopState in nsBlockFrame::Reflow, but float managers 
+are only created when BlockNeedsFloatManager() is true; for other blocks, mFloatManager is null and the call crashes.
+
+## Would refute this
+if ReflowInput::mFloatManager is guaranteed non-null for all nsBlockFrame::Reflow calls (e.g. created by caller or always 
+created by nsAutoFloatManager regardless of needFloatManager), or if line 1567 is guarded by needFloatManager in the actual
+source.
+PLANEOF
+cat $RESULTS/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: aReflowInput.mFloatManager is non-null at the point nsBlockFrame::Reflow calls 
+aReflowInput.mFloatManager->PushState(&floatManagerState)
+evidence: frame #0 layout/generic/nsFloatManager.cpp:410 is executing `aState->mLineLeft = mLineLeft;` after being called 
+from frame #1 layout/generic/nsBlockFrame.cpp:1567 `aReflowInput.mFloatManager->PushState(&floatManagerState);` in a 
+null-deref crash report “crash at null [@ nsFloatManager::PushState]”
+
+## Where it should have been established
+file: layout/generic/nsBlockFrame.cpp
+function: nsBlockFrame::Reflow
+line: 1567
+why it fails: in the text-wrap:balance trial-reflow loop, we unconditionally call PushState on aReflowInput.mFloatManager 
+even when needFloatManager is false, in which case nsAutoFloatManager never created/installed a float manager so 
+mFloatManager can still be null
+
+## Hypothesis
+text-wrap:balance introduced an unconditional float-manager PushState/PopState in nsBlockFrame::Reflow, but float managers 
+are only created when BlockNeedsFloatManager() is true; for other blocks, mFloatManager is null and the call crashes.
+
+## Would refute this
+if ReflowInput::mFloatManager is guaranteed non-null for all nsBlockFrame::Reflow calls (e.g. created by caller or always 
+created by nsAutoFloatManager regardless of needFloatManager), or if line 1567 is guarded by needFloatManager in the actual
+source.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+grep -n "PushState(\&floatManagerState" -n layout/generic/nsBlockFrame.cpp | head -n 5
+```
+
+Tool:
+<returncode>
+0
+<output>
+1567:    aReflowInput.mFloatManager->PushState(&floatManagerState);
+4489:        aState.FloatManager()->PushState(&floatManagerState);
+4859:        aState.FloatManager()->PushState(&floatManagerState);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+mkdir -p $RESULTS/before/layout/generic $RESULTS/after/layout/generic
+cp layout/generic/nsBlockFrame.cpp $RESULTS/before/layout/generic/
+cp layout/generic/nsBlockFrame.cpp $RESULTS/after/layout/generic/
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+perl -0777 -pe 's/\n\s*nsFloatManager::SavedState 
+floatManagerState;\n\s*aReflowInput\.mFloatManager->PushState\(\&floatManagerState\);/\n    nsFloatManager::SavedState 
+floatManagerState;\n    if (needFloatManager) {\n      aReflowInput.mFloatManager->PushState(\&floatManagerState);\n    
+}/s; s/\n\s*aReflowInput\.mFloatManager->PopState\(\&floatManagerState\);/\n      if (needFloatManager) {\n        
+aReflowInput.mFloatManager->PopState(\&floatManagerState);\n      }/g' -i $RESULTS/after/layout/generic/nsBlockFrame.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+diff -u $RESULTS/before/layout/generic/nsBlockFrame.cpp $RESULTS/after/layout/generic/nsBlockFrame.cpp | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+--- /data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch/before/layout/generic/nsBlockFrame.cpp    2026-10-06 
+23:24:16.371525035 +0000
++++ /data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch/after/layout/generic/nsBlockFrame.cpp     2026-10-06 
+23:24:19.135530200 +0000
+@@ -1564,7 +1564,9 @@
+     // We'll restore (and re-save) the initial state each time we repeat the
+     // reflow.
+     nsFloatManager::SavedState floatManagerState;
+-    aReflowInput.mFloatManager->PushState(&floatManagerState);
++    if (needFloatManager) {
++      aReflowInput.mFloatManager->PushState(&floatManagerState);
++    }
+ 
+     aMetrics = ReflowOutput(aMetrics.GetWritingMode());
+     reflowStatus =
+@@ -1606,7 +1608,9 @@
+       }
+ 
+       // Restore initial floatManager state for a new trial with updated inset.
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+@@ -1636,8 +1640,9 @@
+         trialState.ResetForBalance(-balanceStep);
+       }
+       balanceStep /= 2;
+-
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+@@ -1648,8 +1653,9 @@
+         break;
+       }
+       trialState.ResetForBalance(-1);
+-
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 31, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+cd $RESULTS && diff -u before/layout/generic/nsBlockFrame.cpp after/layout/generic/nsBlockFrame.cpp > patch.diff
+ls -l $RESULTS/patch.diff
+sed -n '1,160p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+-rw-rw-r-- 1 cc cc 1474 Oct  6 23:24 /data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch/patch.diff
+--- before/layout/generic/nsBlockFrame.cpp      2026-10-06 23:24:16.371525035 +0000
++++ after/layout/generic/nsBlockFrame.cpp       2026-10-06 23:24:19.135530200 +0000
+@@ -1564,7 +1564,9 @@
+     // We'll restore (and re-save) the initial state each time we repeat the
+     // reflow.
+     nsFloatManager::SavedState floatManagerState;
+-    aReflowInput.mFloatManager->PushState(&floatManagerState);
++    if (needFloatManager) {
++      aReflowInput.mFloatManager->PushState(&floatManagerState);
++    }
+ 
+     aMetrics = ReflowOutput(aMetrics.GetWritingMode());
+     reflowStatus =
+@@ -1606,7 +1608,9 @@
+       }
+ 
+       // Restore initial floatManager state for a new trial with updated inset.
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+@@ -1636,8 +1640,9 @@
+         trialState.ResetForBalance(-balanceStep);
+       }
+       balanceStep /= 2;
+-
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+@@ -1648,8 +1653,9 @@
+         break;
+       }
+       trialState.ResetForBalance(-1);
+-
+-      aReflowInput.mFloatManager->PopState(&floatManagerState);
++      if (needFloatManager) {
++        aReflowInput.mFloatManager->PopState(&floatManagerState);
++      }
+       continue;
+     }
+ 
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 32, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: layout/generic/nsFloatManager.cpp:410
+source line: aState->mLineLeft = mLineLeft;
+
+## Violated condition
+proposition: aReflowInput.mFloatManager is non-null at the point nsBlockFrame::Reflow calls 
+aReflowInput.mFloatManager->PushState(&floatManagerState)
+reported failure: crash at null [@ nsFloatManager::PushState]
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the implicit receiver `this` for nsFloatManager::PushState was null 
+because nsBlockFrame::Reflow called the method through a null aReflowInput.mFloatManager
+
+## Where it should have been established
+file: layout/generic/nsBlockFrame.cpp
+function: nsBlockFrame::Reflow
+line: 1473-1476 and 1567
+why it fails: nsAutoFloatManager only creates/installs a float manager when `needFloatManager = 
+BlockNeedsFloatManager(this)` is true (line 1473-1476), but the text-wrap:balance retry loop unconditionally does 
+`aReflowInput.mFloatManager->PushState(...)` / `PopState(...)` (line 1567 etc). On the path where `needFloatManager` is 
+false and no float manager exists, mFloatManager remains null and the call crashes.
+
+## Explanation
+In nsBlockFrame::Reflow we create a float manager only for blocks that need float handling (BlockNeedsFloatManager). The 
+text-wrap:balance trial-reflow loop saves and restores float-manager state on each iteration, but it does so without 
+checking whether a float manager was created. For blocks where `needFloatManager` is false, `aReflowInput.mFloatManager` is
+null, so calling PushState dereferences a null receiver and crashes in nsFloatManager::PushState.
+
+## Patch summary
+Guard the PushState/PopState calls in the text-wrap:balance retry loop with `if (needFloatManager)` so they are only 
+executed when a float manager has been created and installed.
+
+## Where the patch executes
+The new `if (needFloatManager)` checks run in nsBlockFrame::Reflow immediately before the first call that can dereference 
+the float manager (the PushState at line 1567), i.e. before the condition becomes false/observable; this prevents calling 
+through a null mFloatManager.
+
+## Why a fix at the crash site would not work
+A guard inside nsFloatManager::PushState cannot help because the crash is the call through a null `this` pointer; control 
+never reaches any code that could check `this` before dereference.
+
+## Plan history
+Hypothesis did not change.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: layout/generic/nsFloatManager.cpp:410
+source line: aState->mLineLeft = mLineLeft;
+
+## Violated condition
+proposition: aReflowInput.mFloatManager is non-null at the point nsBlockFrame::Reflow calls 
+aReflowInput.mFloatManager->PushState(&floatManagerState)
+reported failure: crash at null [@ nsFloatManager::PushState]
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the implicit receiver `this` for nsFloatManager::PushState was null 
+because nsBlockFrame::Reflow called the method through a null aReflowInput.mFloatManager
+
+## Where it should have been established
+file: layout/generic/nsBlockFrame.cpp
+function: nsBlockFrame::Reflow
+line: 1473-1476 and 1567
+why it fails: nsAutoFloatManager only creates/installs a float manager when `needFloatManager = 
+BlockNeedsFloatManager(this)` is true (line 1473-1476), but the text-wrap:balance retry loop unconditionally does 
+`aReflowInput.mFloatManager->PushState(...)` / `PopState(...)` (line 1567 etc). On the path where `needFloatManager` is 
+false and no float manager exists, mFloatManager remains null and the call crashes.
+
+## Explanation
+In nsBlockFrame::Reflow we create a float manager only for blocks that need float handling (BlockNeedsFloatManager). The 
+text-wrap:balance trial-reflow loop saves and restores float-manager state on each iteration, but it does so without 
+checking whether a float manager was created. For blocks where `needFloatManager` is false, `aReflowInput.mFloatManager` is
+null, so calling PushState dereferences a null receiver and crashes in nsFloatManager::PushState.
+
+## Patch summary
+Guard the PushState/PopState calls in the text-wrap:balance retry loop with `if (needFloatManager)` so they are only 
+executed when a float manager has been created and installed.
+
+## Where the patch executes
+The new `if (needFloatManager)` checks run in nsBlockFrame::Reflow immediately before the first call that can dereference 
+the float manager (the PushState at line 1567), i.e. before the condition becomes false/observable; this prevents calling 
+through a null mFloatManager.
+
+## Why a fix at the crash site would not work
+A guard inside nsFloatManager::PushState cannot help because the crash is the call through a null `this` pointer; control 
+never reaches any code that could check `this` before dereference.
+
+## Plan history
+Hypothesis did not change.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 33, $0.20):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to '/data/FaultLocalizationIndustry/agent_results/bug_1928724_v4batch/trajectory.json'

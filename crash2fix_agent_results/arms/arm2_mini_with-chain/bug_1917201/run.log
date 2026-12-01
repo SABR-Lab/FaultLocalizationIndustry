@@ -1,0 +1,2163 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: 
+['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4chain.yam
+l']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## The chain document — read it first
+
+A static analysis of this crash stack has already been done for you. The
+task names its path. Your FIRST command reads it.
+
+For each frame it gives: the enclosing function with its class and line
+range, the source at the frame's line, and the call site in the caller
+that leads to the frame above. It also marks:
+
+  - NOT AN ANCHOR — frames that cannot be the fault (see step 1).
+  - inlined — frames the compiler folded into one physical frame. They sit
+    nearest the fault, and the field that was invalid often appears only
+    in one of them, not in the crashing function's own source.
+  - repeats #N — the stack recursed; the same function at a deeper nesting
+    level. Normal, and not itself the bug.
+  - "Line N is a comment or blank" — the build attributed the frame to a
+    line that cannot execute. Use the executable line the document names.
+
+It is derived, not authoritative. It resolves frames to source; it does
+not say where the bug is. Three limits:
+  - it only contains what was on the stack. If the condition was broken by
+    code that is not in any frame, the chain cannot show you — follow the
+    state, not the frames.
+  - the fields it lists are matched by name (mFoo/sFoo) with no type
+    checking, so some are locals and some belong to other classes.
+  - the function it names for a frame comes from a parse, not the compiler.
+
+Read the lines it points at yourself. If the source disagrees with the
+document, the source wins and you say so in an OBSERVATION.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The chain document states one under "Anchoring
+frame". Use it unless reading the source contradicts it, and say so if it
+does.
+
+The topmost in-repository frame is NOT always the anchor. Frames that are
+never the fault, and that the chain document marks NOT AN ANCHOR:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, RustMozCrash, AnnotateMozCrashReason, assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+Name the anchor as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1917201
+
+**Summary:** Crash in [@ mozilla::detail::InvalidArrayIndex_CRASH | 
+nsTArray_Impl<T>::ElementAt | nsWifiMonitor::CallWifiListeners]
+
+**Component:** Core :: DOM: Geolocation
+
+**Severity:** S3
+
+**Crash signature:** mozilla::detail::InvalidArrayIndex_CRASH | 
+nsTArray_Impl<T>::ElementAt | nsWifiMonitor::CallWifiListeners
+
+**Crash reason:** `EXCEPTION_BREAKPOINT`
+
+## Stack trace
+```
+#0   MOZ_Crash(char const*, int, char const*)
+      mfbt/Assertions.h:317
+#0   mozilla::detail::InvalidArrayIndex_CRASH(unsigned long long, unsigned long 
+long)
+      mfbt/Assertions.cpp:50
+#1   nsTArray_Impl<WifiListenerHolder, 
+nsTArrayInfallibleAllocator>::ElementAt(uns...
+      xpcom/ds/nsTArray.h:1207
+#1   mozilla::ArrayIterator<WifiListenerHolder&, 
+nsTArray_Impl<WifiListenerHolder,...
+      xpcom/ds/ArrayIterator.h:107
+#1   nsWifiMonitor::CallWifiListeners(nsTArray<RefPtr<nsIWifiAccessPoint> > 
+const&...
+      netwerk/wifi/nsWifiMonitor.cpp:384
+#2   
+mozilla::detail::RunnableMethodArguments<nsTArray<RefPtr<nsIWifiAccessPoint> ...
+      /builds/worker/fetches/vs/VC/Tools/MSVC/14.39.33519/include/tuple:944
+#2   
+std::invoke(mozilla::detail::RunnableMethodArguments<nsTArray<RefPtr<nsIWifiA...
+      /builds/worker/fetches/vs/VC/Tools/MSVC/14.39.33519/include/type_traits:17
+39
+#2   
+std::_Apply_impl(mozilla::detail::RunnableMethodArguments<nsTArray<RefPtr<nsI...
+      /builds/worker/fetches/vs/VC/Tools/MSVC/14.39.33519/include/tuple:1077
+#2   
+std::apply(mozilla::detail::RunnableMethodArguments<nsTArray<RefPtr<nsIWifiAc...
+      /builds/worker/fetches/vs/VC/Tools/MSVC/14.39.33519/include/tuple:1088
+#2   
+mozilla::detail::RunnableMethodArguments<nsTArray<RefPtr<nsIWifiAccessPoint> ...
+      xpcom/threads/nsThreadUtils.h:1083
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp 
+after/layout/painting/Foo.cpp > patch.diff
+
+## Static analysis of the crash stack
+
+A static analysis of this crash stack has been prepared for you at:
+
+    /data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1917201/chai
+n.md
+
+Read it with cat as your first command. It resolves every in-repository frame
+to its enclosing function at this revision, names the anchoring frame, marks
+frames that cannot be the fault, and gives the call site linking each pair.
+It is derived from the stack trace and the source; verify what you use.
+
+Begin by reading the chain document at the path named above with cat.
+Then read the source line at its stated anchoring frame. Do not write your
+plan file yet.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.00):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cat 
+/data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1917201/chain.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+# Static analysis of the crash stack — bug 1917201
+
+Parent revision: `93472eb73160`  
+Frames in trace: 10  ·  in this repository: 4  ·  distinct: 4  ·  inlined: 2
+
+
+**Anchoring frame: `ElementAt`** — `xpcom/ds/nsTArray.h:1207` (frame #1)
+
+2 frame(s) above or among it are marked NOT AN ANCHOR and were skipped when 
+choosing this: crash-reporting machinery that runs after the fault, 
+smart-pointer operators the crash passed through, and single-return accessors. 
+The topmost in-repository frame is not always the anchor.
+
+Line numbers are at the parent revision. Frames marked *inlined* share a frame 
+number with the one above: the compiler folded them together, and they sit 
+nearest the fault.
+
+## #0 · crashing frame  _(NOT AN ANCHOR: crash machinery — runs after the fault 
+is detected)_
+`mfbt/Assertions.h:317`
+In: **MOZ_Crash** (lines 310–318)
+```cpp
+static MOZ_ALWAYS_INLINE_EVEN_DEBUG MOZ_COLD MOZ_NORETURN void MOZ_Crash( const 
+char* aFilename, int aLine, const char* aReason)
+```
+```cpp
+      315 | #endif
+      316 |   MOZ_CRASH_ANNOTATE(aReason);
+>>    317 |   MOZ_REALLY_CRASH(aLine);
+      318 | }
+      319 | #define MOZ_CRASH_UNSAFE(reason) MOZ_Crash(__FILE__, __LINE__, 
+reason)
+```
+
+## #1 · caller +1
+`xpcom/ds/nsTArray.h:1207`
+In: **ElementAt** (lines 1205–1210)
+```cpp
+[[nodiscard]] const value_type& ElementAt(index_type aIndex) const
+```
+```cpp
+     1205 |   [[nodiscard]] const value_type& ElementAt(index_type aIndex) const
+{
+     1206 |     if (MOZ_UNLIKELY(aIndex >= Length())) {
+>>   1207 |       mozilla::detail::InvalidArrayIndex_CRASH(aIndex, Length());
+     1208 |     }
+     1209 |     return Elements()[aIndex];
+```
+
+## #1 · caller +2  _(inlined, NOT AN ANCHOR: operator plumbing — the crash 
+passed through it)_
+`xpcom/ds/ArrayIterator.h:107`
+In: **operator*** (lines 106–108)
+```cpp
+Element operator*() const
+```
+```cpp
+      105 |   }
+      106 |   Element operator*() const {
+>>    107 |     return const_cast<Element>(mArray->ElementAt(mIndex));
+      108 |   }
+      109 | 
+```
+Calls the frame above at line 107: `mArray->ElementAt(mIndex)`
+
+## #1 · caller +3  _(inlined)_
+`netwerk/wifi/nsWifiMonitor.cpp:384`
+In: **nsWifiMonitor::CallWifiListeners** (lines 379–391)
+```cpp
+nsresult nsWifiMonitor::CallWifiListeners( const 
+nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints, bool aAccessPointsChanged)
+```
+```cpp
+      382 |   MOZ_ASSERT(NS_IsMainThread());
+      383 |   LOG(("Sending wifi access points to the listeners"));
+>>    384 |   for (auto& listener : mListeners) {
+      385 |     if (!listener.mHasSentData || aAccessPointsChanged) {
+      386 |       listener.mHasSentData = true;
+```
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+sed -n '360,410p' netwerk/wifi/nsWifiMonitor.cpp
+nl -ba netwerk/wifi/nsWifiMonitor.cpp | sed -n '370,395p'
+nl -ba xpcom/ds/nsTArray.h | sed -n '1195,1215p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+      ++itAp;
+      ++itLastAp;
+    }
+  }
+
+  mLastAccessPoints = std::move(accessPoints);
+
+  LOG(("Sending Wifi access points to the main thread"));
+  auto* mainThread = GetMainThreadSerialEventTarget();
+  if (!mainThread) {
+    return NS_ERROR_UNEXPECTED;
+  }
+
+  return NS_DispatchToMainThread(
+      NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+          "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+          mLastAccessPoints.Clone(), accessPointsChanged));
+}
+
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access points to the listeners"));
+  for (auto& listener : mListeners) {
+    if (!listener.mHasSentData || aAccessPointsChanged) {
+      listener.mHasSentData = true;
+      listener.mListener->OnChange(aAccessPoints);
+    }
+  }
+  return NS_OK;
+}
+
+nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("About to send error to the wifi listeners"));
+  for (const auto& listener : mListeners) {
+    listener.mListener->OnError(rv);
+  }
+  return NS_OK;
+}
+
+bool nsWifiMonitor::GetHasWifiAdapter() {
+#ifdef XP_WIN
+  EnsureWifiScanner();
+  MOZ_ASSERT(mWifiScanner);
+  return static_cast<WifiScannerImpl*>(mWifiScanner.get())->HasWifiAdapter();
+#else
+  MOZ_ASSERT_UNREACHABLE(
+      "nsWifiMonitor::HasWifiAdapter is not available on this platform");
+  return false;
+   370      return NS_ERROR_UNEXPECTED;
+   371    }
+   372  
+   373    return NS_DispatchToMainThread(
+   374        NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+   375            "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+   376            mLastAccessPoints.Clone(), accessPointsChanged));
+   377  }
+   378  
+   379  nsresult nsWifiMonitor::CallWifiListeners(
+   380      const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+   381      bool aAccessPointsChanged) {
+   382    MOZ_ASSERT(NS_IsMainThread());
+   383    LOG(("Sending wifi access points to the listeners"));
+   384    for (auto& listener : mListeners) {
+   385      if (!listener.mHasSentData || aAccessPointsChanged) {
+   386        listener.mHasSentData = true;
+   387        listener.mListener->OnChange(aAccessPoints);
+   388      }
+   389    }
+   390    return NS_OK;
+   391  }
+   392  
+   393  nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+   394    MOZ_ASSERT(NS_IsMainThread());
+   395    LOG(("About to send error to the wifi listeners"));
+  1195      if (MOZ_UNLIKELY(aIndex >= Length())) {
+  1196        mozilla::detail::InvalidArrayIndex_CRASH(aIndex, Length());
+  1197      }
+  1198      return Elements()[aIndex];
+  1199    }
+  1200  
+  1201    // This method provides direct, readonly access to an element of the 
+array
+  1202    // The given index must be within the array bounds.
+  1203    // @param aIndex The index of an element in the array.
+  1204    // @return A const reference to the i'th element of the array.
+  1205    [[nodiscard]] const value_type& ElementAt(index_type aIndex) const {
+  1206      if (MOZ_UNLIKELY(aIndex >= Length())) {
+  1207        mozilla::detail::InvalidArrayIndex_CRASH(aIndex, Length());
+  1208      }
+  1209      return Elements()[aIndex];
+  1210    }
+  1211  
+  1212    // This method provides direct access to an element of the array in a 
+bounds
+  1213    // safe manner. If the requested index is out of bounds the provided 
+default
+  1214    // value is returned.
+  1215    // @param aIndex The index of an element in the array.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+rg -n "struct WifiListenerHolder|WifiListenerHolder|mListeners" 
+netwerk/wifi/nsWifiMonitor.cpp
+sed -n '1,220p' netwerk/wifi/nsWifiMonitor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 2: rg: not found
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#include "nsCOMPtr.h"
+#include "nsProxyRelease.h"
+#include "nsComponentManagerUtils.h"
+#include "nsServiceManagerUtils.h"
+#include "nsThreadUtils.h"
+#include "nsXPCOM.h"
+#include "nsXPCOMCID.h"
+#include "nsIObserver.h"
+#include "nsIObserverService.h"
+#include "nsWifiMonitor.h"
+#include "nsWifiAccessPoint.h"
+#include "nsINetworkLinkService.h"
+#include "nsQueryObject.h"
+#include "nsNetCID.h"
+
+#include "nsComponentManagerUtils.h"
+#include "mozilla/Components.h"
+#include "mozilla/DelayedRunnable.h"
+#include "mozilla/IntegerPrintfMacros.h"
+#include "mozilla/StaticPrefs_network.h"
+#include "mozilla/Services.h"
+
+#if defined(XP_WIN)
+#  include "WinWifiScanner.h"
+#endif
+
+#if defined(XP_MACOSX)
+#  include "MacWifiScanner.h"
+#endif
+
+#if defined(__DragonFly__) || defined(__FreeBSD__)
+#  include "FreeBsdWifiScanner.h"
+#endif
+
+#if defined(XP_SOLARIS)
+#  include "SolarisWifiScanner.h"
+#endif
+
+#if defined(NECKO_WIFI_DBUS)
+#  include "DbusWifiScanner.h"
+#endif
+
+using namespace mozilla;
+
+LazyLogModule gWifiMonitorLog("WifiMonitor");
+#define LOG(args) MOZ_LOG(gWifiMonitorLog, mozilla::LogLevel::Debug, args)
+
+NS_IMPL_ISUPPORTS(nsWifiMonitor, nsIObserver, nsIWifiMonitor)
+
+// Main thread only.
+static uint64_t sNextPollingIndex = 1;
+
+static uint64_t NextPollingIndex() {
+  MOZ_ASSERT(NS_IsMainThread());
+  ++sNextPollingIndex;
+
+  // Any non-zero value is valid and we don't care about overflow beyond
+  // that we never want the index to be zero.
+  if (sNextPollingIndex == 0) {
+    ++sNextPollingIndex;
+  }
+  return sNextPollingIndex;
+}
+
+// Should we poll wifi or just check it when our network changes?
+// We poll when we are on a network where the wifi environment
+// could reasonably be expected to change much -- so, on mobile.
+static bool ShouldPollForNetworkType(const char16_t* aLinkType) {
+  auto linkTypeU8 = NS_ConvertUTF16toUTF8(aLinkType);
+  return linkTypeU8 == NS_NETWORK_LINK_TYPE_WIMAX ||
+         linkTypeU8 == NS_NETWORK_LINK_TYPE_MOBILE ||
+         linkTypeU8 == NS_NETWORK_LINK_TYPE_UNKNOWN;
+}
+
+// Enum value version.
+static bool ShouldPollForNetworkType(uint32_t aLinkType) {
+  return aLinkType == nsINetworkLinkService::LINK_TYPE_WIMAX ||
+         aLinkType == nsINetworkLinkService::LINK_TYPE_MOBILE ||
+         aLinkType == nsINetworkLinkService::LINK_TYPE_UNKNOWN;
+}
+
+nsWifiMonitor::nsWifiMonitor(UniquePtr<mozilla::WifiScanner>&& aScanner)
+    : mWifiScanner(std::move(aScanner)) {
+  LOG(("Creating nsWifiMonitor"));
+  MOZ_ASSERT(NS_IsMainThread());
+
+  nsCOMPtr<nsIObserverService> obsSvc = mozilla::services::GetObserverService();
+  if (obsSvc) {
+    obsSvc->AddObserver(this, NS_NETWORK_LINK_TOPIC, false);
+    obsSvc->AddObserver(this, NS_NETWORK_LINK_TYPE_TOPIC, false);
+    obsSvc->AddObserver(this, "xpcom-shutdown", false);
+  }
+
+  nsresult rv;
+  nsCOMPtr<nsINetworkLinkService> nls;
+  nls = do_GetService(NS_NETWORK_LINK_SERVICE_CONTRACTID, &rv);
+  if (NS_SUCCEEDED(rv) && nls) {
+    uint32_t linkType = nsINetworkLinkService::LINK_TYPE_UNKNOWN;
+    rv = nls->GetLinkType(&linkType);
+    if (NS_SUCCEEDED(rv)) {
+      mShouldPollForCurrentNetwork = ShouldPollForNetworkType(linkType);
+      if (ShouldPoll()) {
+        mPollingId = NextPollingIndex();
+        DispatchScanToBackgroundThread(mPollingId);
+      }
+      LOG(("nsWifiMonitor network type: %u | shouldPoll: %s", linkType,
+           mShouldPollForCurrentNetwork ? "true" : "false"));
+    }
+  }
+}
+nsWifiMonitor::~nsWifiMonitor() { LOG(("Destroying nsWifiMonitor")); }
+
+void nsWifiMonitor::Close() {
+  nsCOMPtr<nsIObserverService> obsSvc = mozilla::services::GetObserverService();
+  if (obsSvc) {
+    obsSvc->RemoveObserver(this, NS_NETWORK_LINK_TOPIC);
+    obsSvc->RemoveObserver(this, NS_NETWORK_LINK_TYPE_TOPIC);
+    obsSvc->RemoveObserver(this, "xpcom-shutdown");
+  }
+
+  mPollingId = 0;
+  if (mThread) {
+    mThread->Shutdown();
+  }
+}
+
+NS_IMETHODIMP
+nsWifiMonitor::Observe(nsISupports* subject, const char* topic,
+                       const char16_t* data) {
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (!strcmp(topic, "xpcom-shutdown")) {
+    // Make sure any wifi-polling stops.
+    LOG(("nsWifiMonitor received shutdown"));
+    Close();
+  } else if (!strcmp(topic, NS_NETWORK_LINK_TOPIC)) {
+    // Network connectivity has either been gained, lost, or changed (e.g.
+    // by changing Wifi network).  Issue an immediate one-time scan.
+    // If we were polling, keep polling.
+    LOG(("nsWifiMonitor %p | mPollingId %" PRIu64
+         " | received: " NS_NETWORK_LINK_TOPIC " with status %s",
+         this, static_cast<uint64_t>(mPollingId),
+         NS_ConvertUTF16toUTF8(data).get()));
+    DispatchScanToBackgroundThread(0);
+  } else if (!strcmp(topic, NS_NETWORK_LINK_TYPE_TOPIC)) {
+    // Network type has changed (e.g. from wifi to mobile).  When on some
+    // network types, we poll wifi.  This event does not indicate that a
+    // new scan would be beneficial right now, so we only issue one if
+    // we need to begin polling.
+    // Use IDs to make sure only one task is polling at a time.
+    LOG(("nsWifiMonitor %p | mPollingId %" PRIu64
+         " | received: " NS_NETWORK_LINK_TYPE_TOPIC " with status %s",
+         this, static_cast<uint64_t>(mPollingId),
+         NS_ConvertUTF16toUTF8(data).get()));
+
+    bool wasPolling = ShouldPoll();
+    MOZ_ASSERT(wasPolling || mPollingId == 0);
+
+    mShouldPollForCurrentNetwork = ShouldPollForNetworkType(data);
+    if (!wasPolling && ShouldPoll()) {
+      // We weren't polling, so start now.
+      mPollingId = NextPollingIndex();
+      DispatchScanToBackgroundThread(mPollingId);
+    } else if (!ShouldPoll()) {
+      // Stop polling if we were.
+      mPollingId = 0;
+    }
+  }
+
+  return NS_OK;
+}
+
+void nsWifiMonitor::EnsureWifiScanner() {
+  if (mWifiScanner) {
+    return;
+  }
+
+  LOG(("Constructing WifiScanner"));
+  mWifiScanner = MakeUnique<mozilla::WifiScannerImpl>();
+}
+
+NS_IMETHODIMP nsWifiMonitor::StartWatching(nsIWifiListener* aListener,
+                                           bool aForcePolling) {
+  LOG(("nsWifiMonitor::StartWatching %p | listener %p | mPollingId %" PRIu64
+       " | aForcePolling %s",
+       this, aListener, static_cast<uint64_t>(mPollingId),
+       aForcePolling ? "true" : "false"));
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (!aListener) {
+    return NS_ERROR_NULL_POINTER;
+  }
+
+  mListeners.AppendElement(WifiListenerHolder(aListener, aForcePolling));
+
+  // Run a new scan to update the new listener.  If we were polling then
+  // stop that polling and start a new polling interval now.
+  MOZ_ASSERT(mPollingId == 0 || ShouldPoll());
+  if (aForcePolling) {
+    ++mNumPollingListeners;
+  }
+  if (ShouldPoll()) {
+    mPollingId = NextPollingIndex();
+  }
+  return DispatchScanToBackgroundThread(mPollingId);
+}
+
+NS_IMETHODIMP nsWifiMonitor::StopWatching(nsIWifiListener* aListener) {
+  LOG(("nsWifiMonitor::StopWatching %p | listener %p | mPollingId %" PRIu64,
+       this, aListener, static_cast<uint64_t>(mPollingId)));
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (!aListener) {
+    return NS_ERROR_NULL_POINTER;
+  }
+
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+sed -n '220,360p' netwerk/wifi/nsWifiMonitor.cpp
+sed -n '360,520p' netwerk/wifi/nsWifiMonitor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+  auto idx = mListeners.IndexOf(
+      WifiListenerHolder(aListener), 0,
+      [](const WifiListenerHolder& elt, const WifiListenerHolder& toRemove) {
+        return toRemove.mListener == elt.mListener ? 0 : 1;
+      });
+
+  if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
+    return NS_ERROR_INVALID_ARG;
+  }
+
+  if (mListeners[idx].mShouldPoll) {
+    --mNumPollingListeners;
+  }
+
+  mListeners.RemoveElementAt(idx);
+
+  if (!ShouldPoll()) {
+    // Stop polling (if we were).
+    LOG(("nsWifiMonitor::StopWatching clearing polling ID"));
+    mPollingId = 0;
+  }
+
+  return NS_OK;
+}
+
+nsresult nsWifiMonitor::DispatchScanToBackgroundThread(uint64_t aPollingId,
+                                                       uint32_t aWaitMs) {
+  RefPtr<Runnable> runnable = NewRunnableMethod<uint64_t>(
+      "WifiScannerThread", this, &nsWifiMonitor::Scan, aPollingId);
+
+  if (!mThread) {
+    MOZ_ASSERT(NS_IsMainThread());
+
+#ifndef XP_MACOSX
+    nsIThreadManager::ThreadCreationOptions options = {};
+#else
+    // If this ASSERT fails, we've increased our default stack size and
+    // may no longer need to special-case the stack size on macOS.
+    static_assert(kMacOSWifiMonitorStackSize >
+                  nsIThreadManager::DEFAULT_STACK_SIZE);
+
+    // Mac needs a stack size larger than the default for CoreWLAN.
+    nsIThreadManager::ThreadCreationOptions options = {
+        .stackSize = kMacOSWifiMonitorStackSize};
+#endif
+
+    nsresult rv = NS_NewNamedThread("Wifi Monitor", getter_AddRefs(mThread),
+                                    nullptr, options);
+    NS_ENSURE_SUCCESS(rv, rv);
+  }
+
+  if (aWaitMs) {
+    return mThread->DelayedDispatch(runnable.forget(), aWaitMs);
+  }
+
+  return mThread->Dispatch(runnable.forget());
+}
+
+bool nsWifiMonitor::IsBackgroundThread() {
+  return NS_GetCurrentThread() == mThread;
+}
+
+void nsWifiMonitor::Scan(uint64_t aPollingId) {
+  MOZ_ASSERT(IsBackgroundThread());
+  LOG(("nsWifiMonitor::Scan aPollingId: %" PRIu64 " | mPollingId: %" PRIu64,
+       aPollingId, static_cast<uint64_t>(mPollingId)));
+
+  // If we are using a stale polling ID then stop.  If this request to
+  // Scan is not for polling (aPollingId is 0) then always allow it.
+  if (aPollingId && mPollingId != aPollingId) {
+    LOG(("nsWifiMonitor::Scan stopping polling"));
+    return;
+  }
+
+  LOG(("nsWifiMonitor::Scan starting DoScan with id: %" PRIu64, aPollingId));
+  nsresult rv = DoScan();
+  LOG(("nsWifiMonitor::Scan DoScan complete | rv = %d",
+       static_cast<uint32_t>(rv)));
+
+  if (NS_FAILED(rv)) {
+    rv = NS_DispatchToMainThread(NewRunnableMethod<nsresult>(
+        "PassErrorToWifiListeners", this,
+        &nsWifiMonitor::PassErrorToWifiListeners, rv));
+    MOZ_ASSERT(NS_SUCCEEDED(rv));
+  }
+
+  // If we are polling then we re-issue Scan after a delay.
+  // We re-check the polling IDs since mPollingId may have changed.
+  if (aPollingId && aPollingId == mPollingId) {
+    uint32_t periodMs = StaticPrefs::network_wifi_scanning_period();
+    if (periodMs) {
+      LOG(("nsWifiMonitor::Scan requesting future scan with id: %" PRIu64
+           " | periodMs: %u",
+           aPollingId, periodMs));
+      DispatchScanToBackgroundThread(aPollingId, periodMs);
+    } else {
+      // Polling for wifi-scans is disabled.
+      mPollingId = 0;
+    }
+  }
+
+  LOG(("nsWifiMonitor::Scan complete"));
+}
+
+nsresult nsWifiMonitor::DoScan() {
+  MOZ_ASSERT(IsBackgroundThread());
+
+  EnsureWifiScanner();
+  MOZ_ASSERT(mWifiScanner);
+
+  LOG(("Scanning Wifi for access points"));
+  nsTArray<RefPtr<nsIWifiAccessPoint>> accessPoints;
+  nsresult rv = mWifiScanner->GetAccessPointsFromWLAN(accessPoints);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  LOG(("Sorting wifi access points"));
+  accessPoints.Sort([](const RefPtr<nsIWifiAccessPoint>& ia,
+                       const RefPtr<nsIWifiAccessPoint>& ib) {
+    const auto& a = static_cast<const nsWifiAccessPoint&>(*ia);
+    const auto& b = static_cast<const nsWifiAccessPoint&>(*ib);
+    return a.Compare(b);
+  });
+
+  // Sorted compare to see if access point list has changed.
+  LOG(("Checking for new access points"));
+  bool accessPointsChanged =
+      accessPoints.Length() != mLastAccessPoints.Length();
+  if (!accessPointsChanged) {
+    auto itAp = accessPoints.begin();
+    auto itLastAp = mLastAccessPoints.begin();
+    while (itAp != accessPoints.end()) {
+      const auto& a = static_cast<const nsWifiAccessPoint&>(**itAp);
+      const auto& b = static_cast<const nsWifiAccessPoint&>(**itLastAp);
+      if (a != b) {
+        accessPointsChanged = true;
+        break;
+      }
+      ++itAp;
+      ++itAp;
+      ++itLastAp;
+    }
+  }
+
+  mLastAccessPoints = std::move(accessPoints);
+
+  LOG(("Sending Wifi access points to the main thread"));
+  auto* mainThread = GetMainThreadSerialEventTarget();
+  if (!mainThread) {
+    return NS_ERROR_UNEXPECTED;
+  }
+
+  return NS_DispatchToMainThread(
+      NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+          "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+          mLastAccessPoints.Clone(), accessPointsChanged));
+}
+
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access points to the listeners"));
+  for (auto& listener : mListeners) {
+    if (!listener.mHasSentData || aAccessPointsChanged) {
+      listener.mHasSentData = true;
+      listener.mListener->OnChange(aAccessPoints);
+    }
+  }
+  return NS_OK;
+}
+
+nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("About to send error to the wifi listeners"));
+  for (const auto& listener : mListeners) {
+    listener.mListener->OnError(rv);
+  }
+  return NS_OK;
+}
+
+bool nsWifiMonitor::GetHasWifiAdapter() {
+#ifdef XP_WIN
+  EnsureWifiScanner();
+  MOZ_ASSERT(mWifiScanner);
+  return static_cast<WifiScannerImpl*>(mWifiScanner.get())->HasWifiAdapter();
+#else
+  MOZ_ASSERT_UNREACHABLE(
+      "nsWifiMonitor::HasWifiAdapter is not available on this platform");
+  return false;
+#endif
+}
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+nl -ba netwerk/wifi/nsWifiMonitor.cpp | sed -n '300,350p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   300    if (NS_FAILED(rv)) {
+   301      rv = NS_DispatchToMainThread(NewRunnableMethod<nsresult>(
+   302          "PassErrorToWifiListeners", this,
+   303          &nsWifiMonitor::PassErrorToWifiListeners, rv));
+   304      MOZ_ASSERT(NS_SUCCEEDED(rv));
+   305    }
+   306  
+   307    // If we are polling then we re-issue Scan after a delay.
+   308    // We re-check the polling IDs since mPollingId may have changed.
+   309    if (aPollingId && aPollingId == mPollingId) {
+   310      uint32_t periodMs = StaticPrefs::network_wifi_scanning_period();
+   311      if (periodMs) {
+   312        LOG(("nsWifiMonitor::Scan requesting future scan with id: %" 
+PRIu64
+   313             " | periodMs: %u",
+   314             aPollingId, periodMs));
+   315        DispatchScanToBackgroundThread(aPollingId, periodMs);
+   316      } else {
+   317        // Polling for wifi-scans is disabled.
+   318        mPollingId = 0;
+   319      }
+   320    }
+   321  
+   322    LOG(("nsWifiMonitor::Scan complete"));
+   323  }
+   324  
+   325  nsresult nsWifiMonitor::DoScan() {
+   326    MOZ_ASSERT(IsBackgroundThread());
+   327  
+   328    EnsureWifiScanner();
+   329    MOZ_ASSERT(mWifiScanner);
+   330  
+   331    LOG(("Scanning Wifi for access points"));
+   332    nsTArray<RefPtr<nsIWifiAccessPoint>> accessPoints;
+   333    nsresult rv = mWifiScanner->GetAccessPointsFromWLAN(accessPoints);
+   334    if (NS_FAILED(rv)) {
+   335      return rv;
+   336    }
+   337  
+   338    LOG(("Sorting wifi access points"));
+   339    accessPoints.Sort([](const RefPtr<nsIWifiAccessPoint>& ia,
+   340                         const RefPtr<nsIWifiAccessPoint>& ib) {
+   341      const auto& a = static_cast<const nsWifiAccessPoint&>(*ia);
+   342      const auto& b = static_cast<const nsWifiAccessPoint&>(*ib);
+   343      return a.Compare(b);
+   344    });
+   345  
+   346    // Sorted compare to see if access point list has changed.
+   347    LOG(("Checking for new access points"));
+   348    bool accessPointsChanged =
+   349        accessPoints.Length() != mLastAccessPoints.Length();
+   350    if (!accessPointsChanged) {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+nl -ba netwerk/wifi/nsWifiMonitor.cpp | sed -n '350,380p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   350    if (!accessPointsChanged) {
+   351      auto itAp = accessPoints.begin();
+   352      auto itLastAp = mLastAccessPoints.begin();
+   353      while (itAp != accessPoints.end()) {
+   354        const auto& a = static_cast<const nsWifiAccessPoint&>(**itAp);
+   355        const auto& b = static_cast<const nsWifiAccessPoint&>(**itLastAp);
+   356        if (a != b) {
+   357          accessPointsChanged = true;
+   358          break;
+   359        }
+   360        ++itAp;
+   361        ++itLastAp;
+   362      }
+   363    }
+   364  
+   365    mLastAccessPoints = std::move(accessPoints);
+   366  
+   367    LOG(("Sending Wifi access points to the main thread"));
+   368    auto* mainThread = GetMainThreadSerialEventTarget();
+   369    if (!mainThread) {
+   370      return NS_ERROR_UNEXPECTED;
+   371    }
+   372  
+   373    return NS_DispatchToMainThread(
+   374        NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+   375            "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+   376            mLastAccessPoints.Clone(), accessPointsChanged));
+   377  }
+   378  
+   379  nsresult nsWifiMonitor::CallWifiListeners(
+   380      const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+grep -n "class nsWifiMonitor" -n netwerk/wifi/nsWifiMonitor.h
+sed -n '1,220p' netwerk/wifi/nsWifiMonitor.h
+```
+
+Tool:
+<returncode>
+0
+<output>
+51:class nsWifiMonitor final : public nsIWifiMonitor, public nsIObserver {
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#ifndef __nsWifiMonitor__
+#define __nsWifiMonitor__
+
+#include "nsIWifiMonitor.h"
+#include "nsCOMPtr.h"
+#include "nsProxyRelease.h"
+#include "nsIThread.h"
+#include "nsIRunnable.h"
+#include "nsCOMArray.h"
+#include "nsIWifiListener.h"
+#include "mozilla/Atomics.h"
+#include "mozilla/ReentrantMonitor.h"
+#include "mozilla/Logging.h"
+#include "nsIObserver.h"
+#include "nsTArray.h"
+#include "mozilla/Attributes.h"
+#include "mozilla/Monitor.h"
+#include "WifiScanner.h"
+
+namespace mozilla {
+class TestWifiMonitor;
+}
+
+extern mozilla::LazyLogModule gWifiMonitorLog;
+
+class nsWifiAccessPoint;
+
+// Period between scans when on mobile network.
+#define WIFI_SCAN_INTERVAL_MS_PREF "network.wifi.scanning_period"
+
+#ifdef XP_MACOSX
+// Use a larger stack size for the wifi monitor thread of macOS, to
+// accommodate Core WLAN making large stack allocations.
+#  define kMacOSWifiMonitorStackSize (512 * 1024)
+#endif
+
+struct WifiListenerHolder {
+  RefPtr<nsIWifiListener> mListener;
+  bool mShouldPoll;
+  bool mHasSentData = false;
+
+  explicit WifiListenerHolder(nsIWifiListener* aListener,
+                              bool aShouldPoll = false)
+      : mListener(aListener), mShouldPoll(aShouldPoll) {}
+};
+
+class nsWifiMonitor final : public nsIWifiMonitor, public nsIObserver {
+ public:
+  NS_DECL_THREADSAFE_ISUPPORTS
+  NS_DECL_NSIWIFIMONITOR
+  NS_DECL_NSIOBSERVER
+
+  explicit nsWifiMonitor(
+      mozilla::UniquePtr<mozilla::WifiScanner>&& aScanner = nullptr);
+
+ private:
+  friend class mozilla::TestWifiMonitor;
+
+  ~nsWifiMonitor();
+
+  void EnsureWifiScanner();
+
+  nsresult DispatchScanToBackgroundThread(uint64_t aPollingId = 0,
+                                          uint32_t aWaitMs = 0);
+
+  void Scan(uint64_t aPollingId);
+  nsresult DoScan();
+
+  nsresult CallWifiListeners(
+      const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+      bool aAccessPointsChanged);
+
+  nsresult PassErrorToWifiListeners(nsresult rv);
+
+  void Close();
+
+  bool IsBackgroundThread();
+
+  bool ShouldPoll() {
+    MOZ_ASSERT(!IsBackgroundThread());
+    return (mShouldPollForCurrentNetwork && !mListeners.IsEmpty()) ||
+           mNumPollingListeners > 0;
+  };
+
+#ifdef ENABLE_TESTS
+  // Test-only function that confirms we "should" be polling.  May be wrong
+  // if somehow the polling tasks are not set to run on the background
+  // thread.
+  bool IsPolling() { return mThread && mPollingId; }
+#endif
+
+  // Main thread only.
+  nsCOMPtr<nsIThread> mThread;
+
+  // Main thread only.
+  nsTArray<WifiListenerHolder> mListeners;
+
+  // Background thread only.
+  mozilla::UniquePtr<mozilla::WifiScanner> mWifiScanner;
+
+  // Background thread only.  Sorted.
+  nsTArray<RefPtr<nsIWifiAccessPoint>> mLastAccessPoints;
+
+  // Wifi-scanning requests may poll, meaning they will run repeatedly on
+  // a scheduled time period.  If this value is 0 then polling is not running,
+  // otherwise, it indicates the "ID" of the polling that is running.  if some
+  // other polling (with different ID) is running, it will stop, not iterate.
+  mozilla::Atomic<uint64_t> mPollingId;
+
+  // Number of current listeners that requested that the wifi scan poll
+  // periodically.
+  // Main thread only.
+  uint32_t mNumPollingListeners = 0;
+
+  // True if the current network type is one that requires polling
+  // (i.e. a "mobile" network type).
+  // Main thread only.
+  bool mShouldPollForCurrentNetwork = false;
+};
+
+#endif
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+ls -la /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+```
+
+Tool:
+<returncode>
+0
+<output>
+total 172
+drwxrwxr-x  4 cc cc   4096 Oct 14 16:05 .
+drwxrwxr-x 34 cc cc   4096 Oct 14 16:05 ..
+drwxrwxr-x  2 cc cc   4096 Oct 14 16:05 after
+drwxrwxr-x  2 cc cc   4096 Oct 14 16:05 before
+-rw-rw-r--  1 cc cc  44803 Oct 14 16:05 run.log
+-rw-rw-r--  1 cc cc   2848 Oct 14 16:05 task.txt
+-rw-rw-r--  1 cc cc 108643 Oct 14 16:05 trajectory.json
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: nsWifiMonitor::CallWifiListeners must not iterate mListeners using 
+nsTArray's iterator when mListeners can be modified (elements removed) during 
+the loop; specifically, the iterator's mIndex must remain < mListeners.Length() 
+for each dereference in the range-for.
+evidence: anchor frame #1 xpcom/ds/nsTArray.h:1207 
+(InvalidArrayIndex_CRASH(aIndex, Length())) reached via ArrayIterator::operator*
+at xpcom/ds/ArrayIterator.h:107 from nsWifiMonitor::CallWifiListeners at 
+netwerk/wifi/nsWifiMonitor.cpp:384 `for (auto& listener : mListeners)`
+
+## Where it should have been established
+file: netwerk/wifi/nsWifiMonitor.cpp
+function: nsWifiMonitor::CallWifiListeners
+line: 384
+why it fails: CallWifiListeners calls 
+listener.mListener->OnChange(aAccessPoints) while iterating mListeners; that 
+callback can synchronously call nsWifiMonitor::StopWatching and remove an 
+element from mListeners, shrinking Length() below the iterator's current mIndex,
+so the next iterator dereference triggers InvalidArrayIndex_CRASH.
+
+## Hypothesis
+A wifi listener unregisters itself (or another listener) from within 
+OnChange/OnError, causing re-entrant mutation of mListeners during iteration and
+an out-of-bounds iterator access.
+
+## Would refute this
+If nsIWifiListener::OnChange/OnError cannot synchronously call back into 
+nsWifiMonitor (e.g., it is guaranteed non-reentrant or runs on a different 
+thread), or if CallWifiListeners already iterates over a snapshot / uses 
+mutation-safe iteration.
+PLANEOF
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+mkdir -p $RESULTS/before/netwerk/wifi $RESULTS/after/netwerk/wifi
+cp netwerk/wifi/nsWifiMonitor.cpp $RESULTS/before/netwerk/wifi/
+cp netwerk/wifi/nsWifiMonitor.cpp $RESULTS/after/netwerk/wifi/
+perl -0777 -pe 's/nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{\n  MOZ_ASSERT\(NS_IsMainThread\(\)\);\n  
+LOG\(\(\"Sending wifi access points to the listeners\"\)\);\n  for \(auto\& 
+listener : mListeners\) \{\n    if \(!listener\.mHasSentData \|\| 
+aAccessPointsChanged\) \{\n      listener\.mHasSentData = true;\n      
+listener\.mListener->OnChange\(aAccessPoints\);\n    \}\n  \}\n  return 
+NS_OK;\n\}/nsresult nsWifiMonitor::CallWifiListeners(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged) {\n  MOZ_ASSERT(NS_IsMainThread());\n  LOG(("Sending wifi 
+access points to the listeners"));\n\n  // OnChange() can synchronously re-enter
+nsWifiMonitor (e.g. StopWatching)\n  // and mutate mListeners. Iterate over a 
+snapshot to avoid invalidating\n  // nsTArray iterators and crashing in 
+ElementAt().\n  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;\n  
+listeners.SetCapacity(mListeners.Length());\n  for (auto\& holder : mListeners) 
+{\n    listeners.AppendElement(holder.mListener);\n  }\n\n  for (const auto\& l 
+: listeners) {\n    // Listener may have unregistered itself already; only 
+notify if still present.\n    auto idx = mListeners.IndexOf(\n        
+WifiListenerHolder(l), 0,\n        [](const WifiListenerHolder\& elt, const 
+WifiListenerHolder\& toFind) {\n          return toFind.mListener == 
+elt.mListener ? 0 : 1;\n        });\n\n    if (idx == 
+nsTArray<WifiListenerHolder>::NoIndex) {\n      continue;\n    }\n\n    if 
+(!mListeners[idx].mHasSentData || aAccessPointsChanged) {\n      
+mListeners[idx].mHasSentData = true;\n      l->OnChange(aAccessPoints);\n    }\n
+}\n  return NS_OK;\n}/sms' -i $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cd $RESULTS && diff -u before/netwerk/wifi/nsWifiMonitor.cpp 
+after/netwerk/wifi/nsWifiMonitor.cpp > patch.diff
+wc -l $RESULTS/patch.diff
+sed -n '1,120p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+Bareword found where operator expected at -e line 1, near ") can"
+        (Missing operator before can?)
+Backslash found where operator expected at -e line 1, near ")\"
+        (Missing operator before \?)
+Backslash found where operator expected at -e line 1, near "invalidating\"
+Backslash found where operator expected at -e line 1, near "auto\"
+Backslash found where operator expected at -e line 1, near "n\"
+Backslash found where operator expected at -e line 1, near "n\"
+Backslash found where operator expected at -e line 1, near "n\"
+syntax error at -e line 1, near ") can synchronously "
+syntax error at -e line 1, near "auto\"
+syntax error at -e line 1, near "n\"
+syntax error at -e line 1, near "n        ["
+syntax error at -e line 1, near "n        }"
+syntax error at -e line 1, near "n\"
+syntax error at -e line 1, near "n    }"
+syntax error at -e line 1, near "n    }"
+syntax error at -e line 1, near "n}"
+Search pattern not terminated at -e line 1.
+0 /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain/patch.diff
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cp netwerk/wifi/nsWifiMonitor.cpp $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+perl -i -pe 'if($.==384){s/  for \(auto\& listener : mListeners\) \{/  \/\/ 
+OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)\n  \/\/ 
+and mutate mListeners. Iterate over a snapshot to avoid invalidating\n  \/\/ 
+nsTArray iterators and crashing in ElementAt().\n  
+AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;\n  
+listeners.SetCapacity(mListeners.Length());\n  for (auto\& holder : mListeners) 
+{\n    listeners.AppendElement(holder.mListener);\n  }\n\n  for (const auto\& l 
+: listeners) {/}' $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+perl -i -pe 'if($.==385){s/    if \(!listener\.mHasSentData \|\| 
+aAccessPointsChanged\) \{/    auto idx = mListeners.IndexOf(\n        
+WifiListenerHolder(l), 0,\n        [](const WifiListenerHolder\& elt, const 
+WifiListenerHolder\& toFind) {\n          return toFind.mListener == 
+elt.mListener ? 0 : 1;\n        });\n\n    if (idx == 
+nsTArray<WifiListenerHolder>::NoIndex) {\n      continue;\n    }\n\n    if 
+(!mListeners[idx].mHasSentData || aAccessPointsChanged) {\n      
+mListeners[idx].mHasSentData = true;\n      l->OnChange(aAccessPoints);/}' 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+perl -i -pe 'if($.==386){s/      listener\.mHasSentData = true;\n      
+listener\.mListener->OnChange\(aAccessPoints\);/    /}' 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cd $RESULTS && diff -u before/netwerk/wifi/nsWifiMonitor.cpp 
+after/netwerk/wifi/nsWifiMonitor.cpp > patch.diff
+sed -n '1,160p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+--- before/netwerk/wifi/nsWifiMonitor.cpp       2026-10-14 16:06:02.542032698 
++0000
++++ after/netwerk/wifi/nsWifiMonitor.cpp        2026-10-14 16:06:08.750043065 
++0000
+@@ -381,7 +381,16 @@
+     bool aAccessPointsChanged) {
+   MOZ_ASSERT(NS_IsMainThread());
+   LOG(("Sending wifi access points to the listeners"));
+-  for (auto& listener : mListeners) {
++  // OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)
++  // and mutate mListeners. Iterate over a snapshot to avoid invalidating
++  // nsTArray iterators and crashing in ElementAt().
++  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
++  listeners.SetCapacity(mListeners.Length());
++  for (auto& holder : mListeners) {
++    listeners.AppendElement(holder.mListener);
++  }
++
++  for (const auto& l : listeners) {
+     if (!listener.mHasSentData || aAccessPointsChanged) {
+       listener.mHasSentData = true;
+       listener.mListener->OnChange(aAccessPoints);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+nl -ba $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp | sed -n '375,405p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   375            "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+   376            mLastAccessPoints.Clone(), accessPointsChanged));
+   377  }
+   378  
+   379  nsresult nsWifiMonitor::CallWifiListeners(
+   380      const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+   381      bool aAccessPointsChanged) {
+   382    MOZ_ASSERT(NS_IsMainThread());
+   383    LOG(("Sending wifi access points to the listeners"));
+   384    // OnChange() can synchronously re-enter nsWifiMonitor (e.g. 
+StopWatching)
+   385    // and mutate mListeners. Iterate over a snapshot to avoid 
+invalidating
+   386    // nsTArray iterators and crashing in ElementAt().
+   387    AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
+   388    listeners.SetCapacity(mListeners.Length());
+   389    for (auto& holder : mListeners) {
+   390      listeners.AppendElement(holder.mListener);
+   391    }
+   392  
+   393    for (const auto& l : listeners) {
+   394      if (!listener.mHasSentData || aAccessPointsChanged) {
+   395        listener.mHasSentData = true;
+   396        listener.mListener->OnChange(aAccessPoints);
+   397      }
+   398    }
+   399    return NS_OK;
+   400  }
+   401  
+   402  nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+   403    MOZ_ASSERT(NS_IsMainThread());
+   404    LOG(("About to send error to the wifi listeners"));
+   405    for (const auto& listener : mListeners) {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cp netwerk/wifi/nsWifiMonitor.cpp $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cat > /tmp/new_call.txt <<'EOF'
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access points to the listeners"));
+
+  // OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)
+  // and mutate mListeners. Iterate over a snapshot to avoid invalidating
+  // nsTArray iterators and crashing in ElementAt().
+  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
+  listeners.SetCapacity(mListeners.Length());
+  for (auto& holder : mListeners) {
+    listeners.AppendElement(holder.mListener);
+  }
+
+  for (const auto& l : listeners) {
+    auto idx = mListeners.IndexOf(
+        WifiListenerHolder(l), 0,
+        [](const WifiListenerHolder& elt, const WifiListenerHolder& toFind) {
+          return toFind.mListener == elt.mListener ? 0 : 1;
+        });
+
+    if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
+      continue;
+    }
+
+    if (!mListeners[idx].mHasSentData || aAccessPointsChanged) {
+      mListeners[idx].mHasSentData = true;
+      l->OnChange(aAccessPoints);
+    }
+  }
+  return NS_OK;
+}
+EOF
+perl -0777 -i -pe 's#nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{.*?return NS_OK;\n\}#`cat /tmp/new_call.txt`#sme' 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cd $RESULTS && diff -u before/netwerk/wifi/nsWifiMonitor.cpp 
+after/netwerk/wifi/nsWifiMonitor.cpp > patch.diff
+sed -n '1,220p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+grep -n "CallWifiListeners" -n $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp | 
+head
+wc -l $RESULTS/patch.diff
+sed -n '360,430p' $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+375:          "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+379:nsresult nsWifiMonitor::CallWifiListeners(
+0 /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain/patch.diff
+      ++itAp;
+      ++itLastAp;
+    }
+  }
+
+  mLastAccessPoints = std::move(accessPoints);
+
+  LOG(("Sending Wifi access points to the main thread"));
+  auto* mainThread = GetMainThreadSerialEventTarget();
+  if (!mainThread) {
+    return NS_ERROR_UNEXPECTED;
+  }
+
+  return NS_DispatchToMainThread(
+      NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+          "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+          mLastAccessPoints.Clone(), accessPointsChanged));
+}
+
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access points to the listeners"));
+  for (auto& listener : mListeners) {
+    if (!listener.mHasSentData || aAccessPointsChanged) {
+      listener.mHasSentData = true;
+      listener.mListener->OnChange(aAccessPoints);
+    }
+  }
+  return NS_OK;
+}
+
+nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("About to send error to the wifi listeners"));
+  for (const auto& listener : mListeners) {
+    listener.mListener->OnError(rv);
+  }
+  return NS_OK;
+}
+
+bool nsWifiMonitor::GetHasWifiAdapter() {
+#ifdef XP_WIN
+  EnsureWifiScanner();
+  MOZ_ASSERT(mWifiScanner);
+  return static_cast<WifiScannerImpl*>(mWifiScanner.get())->HasWifiAdapter();
+#else
+  MOZ_ASSERT_UNREACHABLE(
+      "nsWifiMonitor::HasWifiAdapter is not available on this platform");
+  return false;
+#endif
+}
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cat > $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp <<'EOF'
+$(cat $RESULTS/before/netwerk/wifi/nsWifiMonitor.cpp)
+EOF
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cp $RESULTS/before/netwerk/wifi/nsWifiMonitor.cpp 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+perl -i -0pe 's/nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{.*?\n\}/nsresult nsWifiMonitor::CallWifiListeners(\n   
+const nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged) {\n  MOZ_ASSERT(NS_IsMainThread());\n  LOG(("Sending wifi 
+access points to the listeners"));\n\n  \/\/ OnChange() can synchronously 
+re-enter nsWifiMonitor (e.g. StopWatching)\n  \/\/ and mutate mListeners. 
+Iterate over a snapshot to avoid invalidating\n  \/\/ nsTArray iterators and 
+crashing in ElementAt().\n  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;\n 
+listeners.SetCapacity(mListeners.Length());\n  for (auto\& holder : mListeners) 
+{\n    listeners.AppendElement(holder.mListener);\n  }\n\n  for (const auto\& l 
+: listeners) {\n    auto idx = mListeners.IndexOf(\n        
+WifiListenerHolder(l), 0,\n        [](const WifiListenerHolder\& elt, const 
+WifiListenerHolder\& toFind) {\n          return toFind.mListener == 
+elt.mListener ? 0 : 1;\n        });\n\n    if (idx == 
+nsTArray<WifiListenerHolder>::NoIndex) {\n      continue;\n    }\n\n    if 
+(!mListeners[idx].mHasSentData || aAccessPointsChanged) {\n      
+mListeners[idx].mHasSentData = true;\n      l->OnChange(aAccessPoints);\n    }\n
+}\n  return NS_OK;\n}/s' $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cd $RESULTS && diff -u before/netwerk/wifi/nsWifiMonitor.cpp 
+after/netwerk/wifi/nsWifiMonitor.cpp > patch.diff
+wc -l $RESULTS/patch.diff
+sed -n '1,260p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+0 /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain/patch.diff
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+grep -n "nsresult nsWifiMonitor::CallWifiListeners" -n 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+sed -n '372,405p' $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+379:nsresult nsWifiMonitor::CallWifiListeners(
+
+  return NS_DispatchToMainThread(
+      NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+          "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+          mLastAccessPoints.Clone(), accessPointsChanged));
+}
+
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access points to the listeners"));
+  for (auto& listener : mListeners) {
+    if (!listener.mHasSentData || aAccessPointsChanged) {
+      listener.mHasSentData = true;
+      listener.mListener->OnChange(aAccessPoints);
+    }
+  }
+  return NS_OK;
+}
+
+nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("About to send error to the wifi listeners"));
+  for (const auto& listener : mListeners) {
+    listener.mListener->OnError(rv);
+  }
+  return NS_OK;
+}
+
+bool nsWifiMonitor::GetHasWifiAdapter() {
+#ifdef XP_WIN
+  EnsureWifiScanner();
+  MOZ_ASSERT(mWifiScanner);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+python3 - <<'PY'
+import re, pathlib
+p=pathlib.Path('/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chai
+n/after/netwerk/wifi/nsWifiMonitor.cpp')
+s=p.read_text()
+pat=re.compile(r"nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint> >\& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{.*?\n\}", re.S)
+m=pat.search(s)
+print('match', bool(m), 'len', len(m.group(0)) if m else 0)
+PY
+```
+
+Tool:
+<returncode>
+0
+<output>
+match False len 0
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+python3 - <<'PY'
+import re, pathlib
+p=pathlib.Path('netwerk/wifi/nsWifiMonitor.cpp')
+s=p.read_text()
+start=s.find('nsresult nsWifiMonitor::CallWifiListeners')
+print('start', start)
+print(s[start:start+200])
+PY
+```
+
+Tool:
+<returncode>
+0
+<output>
+start 12244
+nsresult nsWifiMonitor::CallWifiListeners(
+    const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+    bool aAccessPointsChanged) {
+  MOZ_ASSERT(NS_IsMainThread());
+  LOG(("Sending wifi access 
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+python3 - <<'PY'
+import re, pathlib
+s=pathlib.Path('netwerk/wifi/nsWifiMonitor.cpp').read_text()
+pat=re.compile(r"nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{", re.S)
+print('match', bool(pat.search(s)))
+PY
+```
+
+Tool:
+<returncode>
+0
+<output>
+match True
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cp $RESULTS/before/netwerk/wifi/nsWifiMonitor.cpp 
+$RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+perl -i -0pe 's/nsresult nsWifiMonitor::CallWifiListeners\(\n    const 
+nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,\n    bool 
+aAccessPointsChanged\) \{.*?\n\}/nsresult nsWifiMonitor::CallWifiListeners(\n   
+const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,\n    bool 
+aAccessPointsChanged) {\n  MOZ_ASSERT(NS_IsMainThread());\n  LOG(("Sending wifi 
+access points to the listeners"));\n\n  \/\/ OnChange() can synchronously 
+re-enter nsWifiMonitor (e.g. StopWatching)\n  \/\/ and mutate mListeners. 
+Iterate over a snapshot to avoid invalidating\n  \/\/ nsTArray iterators and 
+crashing in ElementAt().\n  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;\n 
+listeners.SetCapacity(mListeners.Length());\n  for (auto\& holder : mListeners) 
+{\n    listeners.AppendElement(holder.mListener);\n  }\n\n  for (const auto\& l 
+: listeners) {\n    auto idx = mListeners.IndexOf(\n        
+WifiListenerHolder(l), 0,\n        [](const WifiListenerHolder\& elt, const 
+WifiListenerHolder\& toFind) {\n          return toFind.mListener == 
+elt.mListener ? 0 : 1;\n        });\n\n    if (idx == 
+nsTArray<WifiListenerHolder>::NoIndex) {\n      continue;\n    }\n\n    if 
+(!mListeners[idx].mHasSentData || aAccessPointsChanged) {\n      
+mListeners[idx].mHasSentData = true;\n      l->OnChange(aAccessPoints);\n    }\n
+}\n  return NS_OK;\n}/s' $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp
+cd $RESULTS && diff -u before/netwerk/wifi/nsWifiMonitor.cpp 
+after/netwerk/wifi/nsWifiMonitor.cpp > patch.diff
+wc -l $RESULTS/patch.diff
+sed -n '1,260p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+37 /data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain/patch.diff
+--- before/netwerk/wifi/nsWifiMonitor.cpp       2026-10-14 16:06:02.542032698 
++0000
++++ after/netwerk/wifi/nsWifiMonitor.cpp        2026-10-14 16:06:41.910098436 
++0000
+@@ -381,10 +381,30 @@
+     bool aAccessPointsChanged) {
+   MOZ_ASSERT(NS_IsMainThread());
+   LOG(("Sending wifi access points to the listeners"));
+-  for (auto& listener : mListeners) {
+-    if (!listener.mHasSentData || aAccessPointsChanged) {
+-      listener.mHasSentData = true;
+-      listener.mListener->OnChange(aAccessPoints);
++
++  // OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)
++  // and mutate mListeners. Iterate over a snapshot to avoid invalidating
++  // nsTArray iterators and crashing in ElementAt().
++  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
++  listeners.SetCapacity(mListeners.Length());
++  for (auto& holder : mListeners) {
++    listeners.AppendElement(holder.mListener);
++  }
++
++  for (const auto& l : listeners) {
++    auto idx = mListeners.IndexOf(
++        WifiListenerHolder(l), 0,
++        [](const WifiListenerHolder& elt, const WifiListenerHolder& toFind) {
++          return toFind.mListener == elt.mListener ? 0 : 1;
++        });
++
++    if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
++      continue;
++    }
++
++    if (!mListeners[idx].mHasSentData || aAccessPointsChanged) {
++      mListeners[idx].mHasSentData = true;
++      l->OnChange(aAccessPoints);
+     }
+   }
+   return NS_OK;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.19):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+nl -ba $RESULTS/after/netwerk/wifi/nsWifiMonitor.cpp | sed -n '372,420p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   372  
+   373    return NS_DispatchToMainThread(
+   374        NewRunnableMethod<nsTArray<RefPtr<nsIWifiAccessPoint>>, bool>(
+   375            "CallWifiListeners", this, &nsWifiMonitor::CallWifiListeners,
+   376            mLastAccessPoints.Clone(), accessPointsChanged));
+   377  }
+   378  
+   379  nsresult nsWifiMonitor::CallWifiListeners(
+   380      const nsTArray<RefPtr<nsIWifiAccessPoint>>& aAccessPoints,
+   381      bool aAccessPointsChanged) {
+   382    MOZ_ASSERT(NS_IsMainThread());
+   383    LOG(("Sending wifi access points to the listeners"));
+   384  
+   385    // OnChange() can synchronously re-enter nsWifiMonitor (e.g. 
+StopWatching)
+   386    // and mutate mListeners. Iterate over a snapshot to avoid 
+invalidating
+   387    // nsTArray iterators and crashing in ElementAt().
+   388    AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
+   389    listeners.SetCapacity(mListeners.Length());
+   390    for (auto& holder : mListeners) {
+   391      listeners.AppendElement(holder.mListener);
+   392    }
+   393  
+   394    for (const auto& l : listeners) {
+   395      auto idx = mListeners.IndexOf(
+   396          WifiListenerHolder(l), 0,
+   397          [](const WifiListenerHolder& elt, const WifiListenerHolder& 
+toFind) {
+   398            return toFind.mListener == elt.mListener ? 0 : 1;
+   399          });
+   400  
+   401      if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
+   402        continue;
+   403      }
+   404  
+   405      if (!mListeners[idx].mHasSentData || aAccessPointsChanged) {
+   406        mListeners[idx].mHasSentData = true;
+   407        l->OnChange(aAccessPoints);
+   408      }
+   409    }
+   410    return NS_OK;
+   411  }
+   412  
+   413  nsresult nsWifiMonitor::PassErrorToWifiListeners(nsresult rv) {
+   414    MOZ_ASSERT(NS_IsMainThread());
+   415    LOG(("About to send error to the wifi listeners"));
+   416    for (const auto& listener : mListeners) {
+   417      listener.mListener->OnError(rv);
+   418    }
+   419    return NS_OK;
+   420  }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.20):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #1
+file:line: xpcom/ds/nsTArray.h:1207
+source line:       mozilla::detail::InvalidArrayIndex_CRASH(aIndex, Length());
+
+## Violated condition
+proposition: During `nsWifiMonitor::CallWifiListeners`, the range-for iterator 
+over `mListeners` must only dereference indices `mIndex` such that `mIndex < 
+mListeners.Length()`; this was false because `mListeners` was mutated (shrunk) 
+re-entrantly during the loop.
+reported failure: EXCEPTION_BREAKPOINT
+what the report's values imply: none given (no concrete index/length values were
+included), but the signature shows `InvalidArrayIndex_CRASH(aIndex, Length())`, 
+which only happens when `aIndex >= Length()`.
+what was invalid but not visible at the crash line: the iterator state 
+(`mozilla::ArrayIterator`'s `mIndex`) was stale relative to the current 
+`mListeners.Length()` after a re-entrant removal from `mListeners`.
+
+## Where it should have been established
+file: netwerk/wifi/nsWifiMonitor.cpp
+function: nsWifiMonitor::CallWifiListeners
+line: 384
+why it fails: The loop `for (auto& listener : mListeners)` calls 
+`listener.mListener->OnChange(aAccessPoints)`. That callback can synchronously 
+call back into `nsWifiMonitor` (notably `StopWatching`) and remove an element 
+from `mListeners`, invalidating the `nsTArray` iterator so the next dereference 
+triggers the out-of-bounds check in `ElementAt()`.
+
+## Explanation
+`CallWifiListeners` iterated `mListeners` directly with a range-for, which uses 
+`nsTArray` iterators that assume the underlying array is not structurally 
+modified during iteration. If a listener unregisters itself (or another 
+listener) from within `OnChange`, `StopWatching` removes an element from 
+`mListeners` and shrinks the array. The loop then continues with a 
+now-out-of-range iterator index, and dereferencing it calls `ElementAt(mIndex)`,
+which crashes when `mIndex >= Length()`.
+
+## Patch summary
+Change `CallWifiListeners` to iterate over a snapshot list of `nsIWifiListener` 
+pointers, and before notifying each one, confirm it is still present in 
+`mListeners` and update `mHasSentData` on the current holder.
+
+## Where the patch executes
+The snapshot is taken at the start of `CallWifiListeners`, before any `OnChange`
+calls can re-enter and mutate `mListeners`, so it runs while the iteration 
+precondition (stable container during iteration) is still true.
+
+## Why a fix at the crash site would not work
+The crash site is the generic bounds check inside `nsTArray::ElementAt`; 
+changing it would only mask memory safety issues and would not prevent the 
+iterator from becoming invalid. The right fix is to prevent re-entrant mutation 
+from invalidating the iteration.
+
+## Plan history
+No hypothesis changes; the initial hypothesis (re-entrant mutation of 
+`mListeners` during listener callbacks) remained consistent with the source.
+ANSWEREOF
+cat $RESULTS/answer.md
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #1
+file:line: xpcom/ds/nsTArray.h:1207
+source line:       mozilla::detail::InvalidArrayIndex_CRASH(aIndex, Length());
+
+## Violated condition
+proposition: During `nsWifiMonitor::CallWifiListeners`, the range-for iterator 
+over `mListeners` must only dereference indices `mIndex` such that `mIndex < 
+mListeners.Length()`; this was false because `mListeners` was mutated (shrunk) 
+re-entrantly during the loop.
+reported failure: EXCEPTION_BREAKPOINT
+what the report's values imply: none given (no concrete index/length values were
+included), but the signature shows `InvalidArrayIndex_CRASH(aIndex, Length())`, 
+which only happens when `aIndex >= Length()`.
+what was invalid but not visible at the crash line: the iterator state 
+(`mozilla::ArrayIterator`'s `mIndex`) was stale relative to the current 
+`mListeners.Length()` after a re-entrant removal from `mListeners`.
+
+## Where it should have been established
+file: netwerk/wifi/nsWifiMonitor.cpp
+function: nsWifiMonitor::CallWifiListeners
+line: 384
+why it fails: The loop `for (auto& listener : mListeners)` calls 
+`listener.mListener->OnChange(aAccessPoints)`. That callback can synchronously 
+call back into `nsWifiMonitor` (notably `StopWatching`) and remove an element 
+from `mListeners`, invalidating the `nsTArray` iterator so the next dereference 
+triggers the out-of-bounds check in `ElementAt()`.
+
+## Explanation
+`CallWifiListeners` iterated `mListeners` directly with a range-for, which uses 
+`nsTArray` iterators that assume the underlying array is not structurally 
+modified during iteration. If a listener unregisters itself (or another 
+listener) from within `OnChange`, `StopWatching` removes an element from 
+`mListeners` and shrinks the array. The loop then continues with a 
+now-out-of-range iterator index, and dereferencing it calls `ElementAt(mIndex)`,
+which crashes when `mIndex >= Length()`.
+
+## Patch summary
+Change `CallWifiListeners` to iterate over a snapshot list of `nsIWifiListener` 
+pointers, and before notifying each one, confirm it is still present in 
+`mListeners` and update `mHasSentData` on the current holder.
+
+## Where the patch executes
+The snapshot is taken at the start of `CallWifiListeners`, before any `OnChange`
+calls can re-enter and mutate `mListeners`, so it runs while the iteration 
+precondition (stable container during iteration) is still true.
+
+## Why a fix at the crash site would not work
+The crash site is the generic bounds check inside `nsTArray::ElementAt`; 
+changing it would only mask memory safety issues and would not prevent the 
+iterator from becoming invalid. The right fix is to prevent re-entrant mutation 
+from invalidating the iteration.
+
+## Plan history
+No hypothesis changes; the initial hypothesis (re-entrant mutation of 
+`mListeners` during listener callbacks) remained consistent with the source.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.21):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain
+cat $RESULTS/plan.md
+sed -n '1,120p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: nsWifiMonitor::CallWifiListeners must not iterate mListeners using 
+nsTArray's iterator when mListeners can be modified (elements removed) during 
+the loop; specifically, the iterator's mIndex must remain < mListeners.Length() 
+for each dereference in the range-for.
+evidence: anchor frame #1 xpcom/ds/nsTArray.h:1207 
+(InvalidArrayIndex_CRASH(aIndex, Length())) reached via ArrayIterator::operator*
+at xpcom/ds/ArrayIterator.h:107 from nsWifiMonitor::CallWifiListeners at 
+netwerk/wifi/nsWifiMonitor.cpp:384 `for (auto& listener : mListeners)`
+
+## Where it should have been established
+file: netwerk/wifi/nsWifiMonitor.cpp
+function: nsWifiMonitor::CallWifiListeners
+line: 384
+why it fails: CallWifiListeners calls 
+listener.mListener->OnChange(aAccessPoints) while iterating mListeners; that 
+callback can synchronously call nsWifiMonitor::StopWatching and remove an 
+element from mListeners, shrinking Length() below the iterator's current mIndex,
+so the next iterator dereference triggers InvalidArrayIndex_CRASH.
+
+## Hypothesis
+A wifi listener unregisters itself (or another listener) from within 
+OnChange/OnError, causing re-entrant mutation of mListeners during iteration and
+an out-of-bounds iterator access.
+
+## Would refute this
+If nsIWifiListener::OnChange/OnError cannot synchronously call back into 
+nsWifiMonitor (e.g., it is guaranteed non-reentrant or runs on a different 
+thread), or if CallWifiListeners already iterates over a snapshot / uses 
+mutation-safe iteration.
+--- before/netwerk/wifi/nsWifiMonitor.cpp       2026-10-14 16:06:02.542032698 
++0000
++++ after/netwerk/wifi/nsWifiMonitor.cpp        2026-10-14 16:06:41.910098436 
++0000
+@@ -381,10 +381,30 @@
+     bool aAccessPointsChanged) {
+   MOZ_ASSERT(NS_IsMainThread());
+   LOG(("Sending wifi access points to the listeners"));
+-  for (auto& listener : mListeners) {
+-    if (!listener.mHasSentData || aAccessPointsChanged) {
+-      listener.mHasSentData = true;
+-      listener.mListener->OnChange(aAccessPoints);
++
++  // OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)
++  // and mutate mListeners. Iterate over a snapshot to avoid invalidating
++  // nsTArray iterators and crashing in ElementAt().
++  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
++  listeners.SetCapacity(mListeners.Length());
++  for (auto& holder : mListeners) {
++    listeners.AppendElement(holder.mListener);
++  }
++
++  for (const auto& l : listeners) {
++    auto idx = mListeners.IndexOf(
++        WifiListenerHolder(l), 0,
++        [](const WifiListenerHolder& elt, const WifiListenerHolder& toFind) {
++          return toFind.mListener == elt.mListener ? 0 : 1;
++        });
++
++    if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
++      continue;
++    }
++
++    if (!mListeners[idx].mHasSentData || aAccessPointsChanged) {
++      mListeners[idx].mHasSentData = true;
++      l->OnChange(aAccessPoints);
+     }
+   }
+   return NS_OK;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.22):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to 
+'/data/FaultLocalizationIndustry/agent_results/bug_1917201_v4chain/trajectory.js
+on'

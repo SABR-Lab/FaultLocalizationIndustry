@@ -1,0 +1,210 @@
+# Crash report
+
+# Bug 1925331
+
+**Summary:** crash near null in [@ mozilla::HTMLEditor::EnsureNoFollowingUnnecessaryLineBreak]
+
+**Component:** Core :: DOM: Editor
+
+**Severity:** S3
+
+**Crash signature:** mozilla::EditorDOMPointBase<T>::ContainerAs
+
+**Crash reason:** `) /gecko/js/src/vm/Interpreter.cpp:623:12`
+
+## Stack trace
+```
+#0   GetBoolFlag
+      /gecko/dom/base/nsINode.h:2016
+#1   IsContent
+      /gecko/dom/base/nsINode.h:2026
+#2   FromNode<const nsCOMPtr<nsINode> &>
+      /gecko/dom/base/nsIContent.h:89
+#3   ContainerAs<nsIContent>
+      dist/include/mozilla/EditorDOMPoint.h   [exported header]:214
+#4   mozilla::HTMLEditor::EnsureNoFollowingUnnecessaryLineBreak(mozilla::EditorDOMPointBase<nsCOMPtr<nsINode>, nsCOMPtr<nsIContent>> const&, mozilla::dom::Element const&)
+      /gecko/editor/libeditor/HTMLEditor.cpp:4388
+#5   mozilla::HTMLEditor::AutoDeleteRangesHandler::HandleDeleteCollapsedSelectionAtWhiteSpaces(mozilla::HTMLEditor&, short, mozilla::EditorDOMPointBase<nsCOMPtr<nsINode>, nsCOMPtr<nsIContent>> const&, mozilla::dom::Element const&)
+      /gecko/editor/libeditor/HTMLEditorDeleteHandler.cpp:2303
+#6   mozilla::HTMLEditor::AutoDeleteRangesHandler::HandleDeleteAroundCollapsedRanges(mozilla::HTMLEditor&, short, short, mozilla::AutoRangeArray&, mozilla::WSRunScanner const&, mozilla::WSScanResult const&, mozilla::dom::Element const&)
+      /gecko/editor/libeditor/HTMLEditorDeleteHandler.cpp:2020
+#7   mozilla::HTMLEditor::AutoDeleteRangesHandler::Run(mozilla::HTMLEditor&, short, short, mozilla::AutoRangeArray&, mozilla::dom::Element const&)
+      /gecko/editor/libeditor/HTMLEditorDeleteHandler.cpp:1836
+#8   mozilla::HTMLEditor::HandleDeleteSelection(short, short)
+      /gecko/editor/libeditor/HTMLEditorDeleteHandler.cpp:1306
+#9   mozilla::EditorBase::DeleteSelectionAsSubAction(short, short)
+      /gecko/editor/libeditor/EditorBase.cpp:4573
+#10  mozilla::EditorBase::DeleteSelectionAsAction(short, short, nsIPrincipal*)
+      /gecko/editor/libeditor/EditorBase.cpp:4536
+#11  mozilla::dom::Document::ExecCommand(nsTSubstring<char16_t> const&, bool, nsTSubstring<char16_t> const&, nsIPrincipal&, mozilla::ErrorResult&)
+      /gecko/dom/base/Document.cpp:5610
+#12  mozilla::dom::Document_Binding::execCommand(JSContext*, JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)
+      dom/bindings/./DocumentBinding.cpp   [generated]:4160
+#13  bool mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::NormalThisPolicy, mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)
+      /gecko/dom/bindings/BindingUtils.cpp:3266
+#14  CallJSNative
+      /gecko/js/src/vm/Interpreter.cpp:527
+#15  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      /gecko/js/src/vm/Interpreter.cpp:623
+#16  js::jit::DoCallFallback(JSContext*, js::jit::BaselineFrame*, js::jit::ICFallbackStub*, unsigned int, JS::Value*, JS::MutableHandle<JS::Value>)
+      /gecko/js/src/jit/BaselineIC.cpp:1677
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1925331_ccfix1
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+## Your task
+
+Localize the fault that produced the crash above, then fix it. Find where in the
+source the condition that was violated should have been established, and was
+not, and make the smallest change that establishes it.
+
+THE CHECKOUT IS READ-ONLY. Never create, edit, or delete any file under
+/data/cc_sandbox/mozilla-central-worker2. Do not build the tree and do not run any test. Reason from the
+source. You have no tools that create or modify files; your entire output is
+the single final message described in step 6.
+
+## Step 1 — anchoring frame
+
+Identify the anchoring frame: the topmost frame in the stack that is real Gecko
+logic. It is NOT always the topmost in-repository frame. Frames that can never
+be the fault:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, MOZ_CrashSequence, RustMozCrash, AnnotateMozCrashReason,
+    assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+
+Read the exact source line at that frame before forming a hypothesis. If the
+line holds only a comment or is blank, the optimized build attributed the frame
+there; use the nearest statement that can execute. Read the calling frame too.
+
+## Step 2 — the violated condition
+
+State the condition that was violated as one proposition about real named
+variables at a real point in execution — not a category of defect.
+
+The thing that was invalid may not appear anywhere in the crashing function's
+own source. The object the function was called on is the common case: a bad
+receiver and a bad member produce identical file:line and need fixes in
+different places. Account for what produced the receiver and the arguments
+before committing.
+
+## Step 3 — where it should have been established
+
+The crash is where the condition was found false; your answer is where it was
+supposed to be made true. Find every place that could establish it, then the
+paths on which none of them run, or on which it is established and then undone.
+Early returns, error paths, and code that releases or invalidates state are the
+usual places.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining the
+search to the file that crashed.
+
+## Step 4 — check the fix before you write it
+
+State where your change will execute, relative to the point at which the
+condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run while it
+is still true. A change that executes only after the condition is already false
+cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the call
+    into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 5 — the edit
+
+Your fix is expressed as one or more replacement blocks, which you will place
+in the `## Edit` section of your answer in step 6. Each block has this form:
+
+FILE: <repo-relative path>
+<<<<<<< SEARCH
+<lines copied VERBATIM from the current file>
+=======
+<those lines as they should read after your fix>
+>>>>>>> REPLACE
+
+Rules that decide whether your patch is usable:
+
+  - The SEARCH text must appear in the file EXACTLY ONCE, character for
+    character, including every space of indentation. Copy it from what you
+    read; do not retype it from memory and do not reflow it.
+  - Include enough surrounding lines to make it unique, but no more.
+  - Preserve the file's existing indentation style in the REPLACE text, and
+    indent any block you wrap or nest so the result reads as the surrounding
+    code does.
+  - Use several blocks if the fix needs several places. Repeat the FILE: line
+    for each block, including when it is the same file.
+  - Never abbreviate with an ellipsis, a "rest unchanged" comment, or any
+    placeholder. A block containing one is discarded.
+
+SEARCH text that does not match the file is a failed run. Re-read the exact
+lines before you write the block.
+
+## Step 6 — answer
+
+Your final message must be EXACTLY the document below and nothing else. No
+preamble, no closing remarks, no code fences around the whole thing.
+
+`file:` takes exactly one path, even when the fix spans several. Pick the one
+where the condition should have been established — normally the file holding
+the code that runs, not the header that declares it. List the rest under
+`also touched:`.
+
+## Anchoring frame
+frame: <#N>
+file:line: <repo-relative path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path — ONE file, the single best answer>
+function: <name>
+line: <number>
+also touched: <other repo-relative paths the fix needs, comma-separated, or "none">
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Confidence
+<high | medium | low, and what you could not determine>
+
+## Edit
+<your replacement blocks, in the form given in step 5, and nothing else —
+no commentary, no code fences around them>

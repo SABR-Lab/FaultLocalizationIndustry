@@ -1,0 +1,31 @@
+--- before/layout/painting/RetainedDisplayListBuilder.cpp
++++ after/layout/painting/RetainedDisplayListBuilder.cpp
+@@ -625,11 +625,25 @@
+   bool HasMatchingItemInOldList(nsDisplayItem* aItem, OldListIndex* aOutIndex) {
+     // Look for an item that matches aItem's frame and per-frame-key, but isn't
+     // the same item.
+-    uint32_t outerKey = mOuterItem ? mOuterItem->GetPerFrameKey() : 0;
++    //
++    // Note: During merging we may still observe stale display items in
++    // frame->DisplayItems() (e.g. items that had RemoveFrame() called and thus
++    // have HasDeletedFrame() true). Such items are not safe to call Frame() on,
++    // and must not participate in matching.
++    if (MOZ_UNLIKELY(aItem->HasDeletedFrame())) {
++      return false;
++    }
++
++    const uint32_t outerKey = mOuterItem ? mOuterItem->GetPerFrameKey() : 0;
+     nsIFrame* frame = aItem->Frame();
++    const uint32_t perFrameKey = aItem->GetPerFrameKey();
++
+     for (nsDisplayItem* i : frame->DisplayItems()) {
+-      if (i != aItem && i->Frame() == frame &&
+-          i->GetPerFrameKey() == aItem->GetPerFrameKey()) {
++      if (i == aItem || MOZ_UNLIKELY(i->HasDeletedFrame())) {
++        continue;
++      }
++
++      if (i->Frame() == frame && i->GetPerFrameKey() == perFrameKey) {
+         if (i->GetOldListIndex(mOldList, outerKey, aOutIndex)) {
+           return true;
+         }

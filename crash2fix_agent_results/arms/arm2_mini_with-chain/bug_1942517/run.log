@@ -1,0 +1,1513 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: 
+['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4chain.yam
+l']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## The chain document — read it first
+
+A static analysis of this crash stack has already been done for you. The
+task names its path. Your FIRST command reads it.
+
+For each frame it gives: the enclosing function with its class and line
+range, the source at the frame's line, and the call site in the caller
+that leads to the frame above. It also marks:
+
+  - NOT AN ANCHOR — frames that cannot be the fault (see step 1).
+  - inlined — frames the compiler folded into one physical frame. They sit
+    nearest the fault, and the field that was invalid often appears only
+    in one of them, not in the crashing function's own source.
+  - repeats #N — the stack recursed; the same function at a deeper nesting
+    level. Normal, and not itself the bug.
+  - "Line N is a comment or blank" — the build attributed the frame to a
+    line that cannot execute. Use the executable line the document names.
+
+It is derived, not authoritative. It resolves frames to source; it does
+not say where the bug is. Three limits:
+  - it only contains what was on the stack. If the condition was broken by
+    code that is not in any frame, the chain cannot show you — follow the
+    state, not the frames.
+  - the fields it lists are matched by name (mFoo/sFoo) with no type
+    checking, so some are locals and some belong to other classes.
+  - the function it names for a frame comes from a parse, not the compiler.
+
+Read the lines it points at yourself. If the source disagrees with the
+document, the source wins and you say so in an OBSERVATION.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The chain document states one under "Anchoring
+frame". Use it unless reading the source contradicts it, and say so if it
+does.
+
+The topmost in-repository frame is NOT always the anchor. Frames that are
+never the fault, and that the chain document marks NOT AN ANCHOR:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, RustMozCrash, AnnotateMozCrashReason, assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+Name the anchor as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1942517
+
+**Summary:** Crash in [@ mozilla::dom::WorkerPrivate::GetCSPInfo]
+
+**Component:** Core :: DOM: Security
+
+**Severity:** S3
+
+**Crash signature:** mozilla::dom::WorkerPrivate::GetCSPInfo
+
+**Crash reason:** `EXCEPTION_ACCESS_VIOLATION_READ`
+
+## Stack trace
+```
+#0   mozilla::UniquePtr<mozilla::ipc::CSPInfo, 
+mozilla::DefaultDelete<mozilla::ipc...
+      mfbt/UniquePtr.h:287
+#0   mozilla::UniquePtr<mozilla::ipc::CSPInfo, 
+mozilla::DefaultDelete<mozilla::ipc...
+      mfbt/UniquePtr.h:278
+#0   mozilla::dom::WorkerPrivate::GetCSPInfo() const
+      dom/workers/WorkerPrivate.h:937
+#0   
+mozilla::dom::TrustedTypeUtils::GetTrustedTypesCompliantString(mozilla::dom::...
+      dom/security/trusted-types/TrustedTypeUtils.cpp:489
+#0   
+mozilla::dom::TrustedTypeUtils::GetTrustedTypesCompliantString(mozilla::dom::...
+      dom/security/trusted-types/TrustedTypeUtils.cpp:552
+#1   mozilla::dom::DOMParser::ParseFromString(mozilla::dom::TrustedHTMLOrString 
+co...
+      dom/base/DOMParser.cpp:110
+#1   mozilla::dom::DOMParser_Binding::parseFromString(JSContext*, 
+JS::Handle<JSObj...
+      dom/bindings/DOMParserBinding.cpp:97
+#2   
+mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::Nor...
+      dom/bindings/BindingUtils.cpp:3290
+#3   CallJSNative(JSContext*, bool (*)(JSContext*, unsigned int, JS::Value*), 
+js::...
+      js/src/vm/Interpreter.cpp:532
+#3   js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, 
+js::MaybeConstru...
+      js/src/vm/Interpreter.cpp:628
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp 
+after/layout/painting/Foo.cpp > patch.diff
+
+## Static analysis of the crash stack
+
+A static analysis of this crash stack has been prepared for you at:
+
+    /data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1942517/chai
+n.md
+
+Read it with cat as your first command. It resolves every in-repository frame
+to its enclosing function at this revision, names the anchoring frame, marks
+frames that cannot be the fault, and gives the call site linking each pair.
+It is derived from the stack trace and the source; verify what you use.
+
+Begin by reading the chain document at the path named above with cat.
+Then read the source line at its stated anchoring frame. Do not write your
+plan file yet.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.00):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+cat 
+/data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1942517/chain.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+# Static analysis of the crash stack — bug 1942517
+
+Parent revision: `c4c21220ccc5`  
+Frames in trace: 10  ·  in this repository: 10  ·  distinct: 10  ·  inlined: 6
+
+
+**Anchoring frame: `GetTrustedTypesCompliantString`** — 
+`dom/security/trusted-types/TrustedTypeUtils.cpp:489` (frame #0)
+
+3 frame(s) above or among it are marked NOT AN ANCHOR and were skipped when 
+choosing this: crash-reporting machinery that runs after the fault, 
+smart-pointer operators the crash passed through, and single-return accessors. 
+The topmost in-repository frame is not always the anchor.
+
+Line numbers are at the parent revision. Frames marked *inlined* share a frame 
+number with the one above: the compiler folded them together, and they sit 
+nearest the fault.
+
+## #0 · crashing frame  _(NOT AN ANCHOR: trivial accessor — single return 
+statement)_
+`mfbt/UniquePtr.h:287`
+In: **get** (lines 287–287)
+```cpp
+Pointer get() const
+```
+```cpp
+      285 |   explicit operator bool() const { return get() != nullptr; }
+      286 | 
+>>    287 |   Pointer get() const { return ptr(); }
+      288 | 
+      289 |   DeleterType& get_deleter() { return del(); }
+```
+
+## #0 · caller +1  _(inlined, NOT AN ANCHOR: operator plumbing — the crash 
+passed through it)_
+`mfbt/UniquePtr.h:278`
+In: **operator*** (lines 276–279)
+```cpp
+std::add_lvalue_reference_t<T> operator*() const
+```
+```cpp
+      276 |   std::add_lvalue_reference_t<T> operator*() const {
+      277 |     MOZ_ASSERT(get(), "dereferencing a UniquePtr containing nullptr 
+with *");
+>>    278 |     return *get();
+      279 |   }
+      280 |   Pointer operator->() const {
+```
+Calls the frame above at line 277: `get()`
+
+## #0 · caller +2  _(inlined, NOT AN ANCHOR: trivial accessor — single return 
+statement)_
+`dom/workers/WorkerPrivate.h:937`
+In: **GetCSPInfo** (lines 936–938)
+```cpp
+const mozilla::ipc::CSPInfo& GetCSPInfo() const
+```
+```cpp
+      935 | 
+      936 |   const mozilla::ipc::CSPInfo& GetCSPInfo() const {
+>>    937 |     return *mLoadInfo.mCSPInfo;
+      938 |   }
+      939 | 
+```
+
+## #0 · caller +3  _(inlined)_
+`dom/security/trusted-types/TrustedTypeUtils.cpp:489`
+In: **GetTrustedTypesCompliantString** (lines 405–536)
+```cpp
+MOZ_CAN_RUN_SCRIPT inline const nsAString* GetTrustedTypesCompliantString( const
+TrustedTypeOrString& aInput, const nsAString& aSink, const nsAString& 
+aSinkGroup, NodeOrGlobalObject& aNodeOrGlobalObject, Maybe<nsAutoString>& 
+aResultHolder, ErrorResult& aError)
+```
+```cpp
+      487 |     MOZ_ASSERT(!NS_IsMainThread());
+      488 |     WorkerPrivate* workerPrivate = GetCurrentThreadWorkerPrivate();
+>>    489 |     const mozilla::ipc::CSPInfo& cspInfo = 
+workerPrivate->GetCSPInfo();
+      490 |     requireTrustedTypesForDirectiveState =
+      491 |         cspInfo.requireTrustedTypesForDirectiveState();
+```
+Calls the frame above at line 489: `workerPrivate->GetCSPInfo()`
+
+## #0 · caller +4  _(inlined)_
+`dom/security/trusted-types/TrustedTypeUtils.cpp:552`
+> line 552 is not inside any function definition (macro, static init, or the 
+trace line does not match the parent revision)
+```cpp
+      550 | 
+IMPL_GET_TRUSTED_TYPES_COMPLIANT_STRING(TrustedHTMLOrNullIsEmptyString,
+      551 |                                         TrustedHTML, const nsINode);
+>>    552 | IMPL_GET_TRUSTED_TYPES_COMPLIANT_STRING(TrustedHTMLOrString, 
+TrustedHTML,
+      553 |                                         nsIGlobalObject);
+      554 | IMPL_GET_TRUSTED_TYPES_COMPLIANT_STRING(TrustedScriptOrString, 
+TrustedScript,
+```
+
+## #1 · caller +5
+`dom/base/DOMParser.cpp:110`
+In: **DOMParser::ParseFromString** (lines 103–119)
+```cpp
+already_AddRefed<Document> DOMParser::ParseFromString( const 
+TrustedHTMLOrString& aStr, SupportedType aType, ErrorResult& aRv)
+```
+```cpp
+      108 |   nsCOMPtr<nsIGlobalObject> pinnedOwner = mOwner;
+      109 |   Maybe<nsAutoString> compliantStringHolder;
+>>    110 |   const nsAString* compliantString =
+      111 |       TrustedTypeUtils::GetTrustedTypesCompliantString(
+      112 |           aStr, sink, kTrustedTypesOnlySinkGroup, *pinnedOwner,
+```
+
+## #1 · caller +6  _(inlined)_
+`dom/bindings/DOMParserBinding.cpp:97`
+> path not in repository at parent revision
+
+## #2 · caller +7
+`dom/bindings/BindingUtils.cpp:3290`
+In: **GenericMethod** (lines 3264–3297)
+```cpp
+bool GenericMethod(JSContext* cx, unsigned argc, JS::Value* vp)
+```
+```cpp
+     3288 |   MOZ_ASSERT(info->type() == JSJitInfo::Method);
+     3289 |   JSJitMethodOp method = info->method;
+>>   3290 |   bool ok = method(cx, obj, self, JSJitMethodCallArgs(args));
+     3291 | #ifdef DEBUG
+     3292 |   if (ok) {
+```
+
+## #3 · caller +8
+`js/src/vm/Interpreter.cpp:532`
+In: **CallJSNative** (lines 513–540)
+```cpp
+bool CallJSNative(JSContext* cx, Native native, CallReason reason, const 
+CallArgs& args)
+```
+```cpp
+      530 | 
+      531 |   AutoRealm ar(cx, &args.callee());
+>>    532 |   bool ok = native(cx, args.length(), args.base());
+      533 |   if (ok) {
+      534 |     cx->check(args.rval());
+```
+
+## #3 · caller +9  _(inlined)_
+`js/src/vm/Interpreter.cpp:628`
+In: **js::InternalCallOrConstruct** (lines 588–664)
+```cpp
+bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args, 
+MaybeConstruct construct, CallReason reason /* = CallReason::Call */)
+```
+```cpp
+      626 |       }
+      627 |     }
+>>    628 |     return CallJSNative(cx, native, reason, args);
+      629 |   }
+      630 | 
+```
+Calls the frame above at line 614: `CallJSNative(cx, call, reason, args)`
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/security/trusted-types/TrustedTypeUtils.cpp | sed -n '460,510p'
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+   460      globalObject = &aNodeOrGlobalObject;
+   461    }
+   462    MOZ_ASSERT(globalObject);
+   463  
+   464    // Now retrieve the CSP from the global object.
+   465    // Because there is only one sink group, its associated
+   466    // RequireTrustedTypesForDirectiveState actually provides the results 
+of
+   467    // "Does sink type require trusted types?"
+   468    // 
+(https://w3c.github.io/trusted-types/dist/spec/#abstract-opdef-does-sink-type-re
+quire-trusted-types)
+   469    // and "Should sink type mismatch violation be blocked by CSP?"
+   470    // 
+(https://w3c.github.io/trusted-types/dist/spec/#should-block-sink-type-mismatch)
+.
+   471    RefPtr<nsIContentSecurityPolicy> csp;
+   472    RequireTrustedTypesForDirectiveState 
+requireTrustedTypesForDirectiveState =
+   473        RequireTrustedTypesForDirectiveState::NONE;
+   474    if (piDOMWindowInner) {
+   475      csp = piDOMWindowInner->GetCsp();
+   476      if (!csp) {
+   477        return GetAsString(aInput);
+   478      }
+   479      requireTrustedTypesForDirectiveState =
+   480          csp->GetRequireTrustedTypesForDirectiveState();
+   481      // The following assert is guaranteed by above calls to
+   482      // HasPolicyWithRequireTrustedTypesForDirective.
+   483      MOZ_ASSERT(requireTrustedTypesForDirectiveState !=
+   484                 RequireTrustedTypesForDirectiveState::NONE);
+   485    } else {
+   486      MOZ_ASSERT(IsWorkerGlobal(globalObject->GetGlobalJSObject()));
+   487      MOZ_ASSERT(!NS_IsMainThread());
+   488      WorkerPrivate* workerPrivate = GetCurrentThreadWorkerPrivate();
+   489      const mozilla::ipc::CSPInfo& cspInfo = workerPrivate->GetCSPInfo();
+   490      requireTrustedTypesForDirectiveState =
+   491          cspInfo.requireTrustedTypesForDirectiveState();
+   492      if (requireTrustedTypesForDirectiveState ==
+   493          RequireTrustedTypesForDirectiveState::NONE) {
+   494        return GetAsString(aInput);
+   495      }
+   496    }
+   497  
+   498    RefPtr<ExpectedType> convertedInput;
+   499    nsCOMPtr<nsIGlobalObject> pinnedGlobalObject = globalObject;
+   500    ProcessValueWithADefaultPolicy<ExpectedType>(
+   501        *pinnedGlobalObject, *GetAsString(aInput), aSink,
+   502        getter_AddRefs(convertedInput), aError);
+   503  
+   504    if (aError.Failed()) {
+   505      return nullptr;
+   506    }
+   507  
+   508    if (!convertedInput) {
+   509      if (piDOMWindowInner) {
+   510        ReportSinkTypeMismatchViolations(csp, nullptr /* aCSPEventListener
+*/,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/workers/WorkerPrivate.h | sed -n '920,960p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   920    nsPIDOMWindowInner* GetAncestorWindow() const;
+   921  
+   922    void EvictFromBFCache();
+   923  
+   924    nsIContentSecurityPolicy* GetCsp() const {
+   925      AssertIsOnMainThread();
+   926      return mLoadInfo.mCSP;
+   927    }
+   928  
+   929    void SetCsp(nsIContentSecurityPolicy* aCSP);
+   930  
+   931    nsresult SetCSPFromHeaderValues(const nsACString& aCSPHeaderValue,
+   932                                    const nsACString& 
+aCSPReportOnlyHeaderValue);
+   933  
+   934    void StoreCSPOnClient();
+   935  
+   936    const mozilla::ipc::CSPInfo& GetCSPInfo() const {
+   937      return *mLoadInfo.mCSPInfo;
+   938    }
+   939  
+   940    void UpdateReferrerInfoFromHeader(
+   941        const nsACString& aReferrerPolicyHeaderValue);
+   942  
+   943    nsIReferrerInfo* GetReferrerInfo() const { return 
+mLoadInfo.mReferrerInfo; }
+   944  
+   945    ReferrerPolicy GetReferrerPolicy() const {
+   946      return mLoadInfo.mReferrerInfo->ReferrerPolicy();
+   947    }
+   948  
+   949    void SetReferrerInfo(nsIReferrerInfo* aReferrerInfo) {
+   950      mLoadInfo.mReferrerInfo = aReferrerInfo;
+   951    }
+   952  
+   953    bool IsEvalAllowed() const { return mLoadInfo.mEvalAllowed; }
+   954  
+   955    void SetEvalAllowed(bool aAllowed) { mLoadInfo.mEvalAllowed = 
+aAllowed; }
+   956  
+   957    bool GetReportEvalCSPViolations() const {
+   958      return mLoadInfo.mReportEvalCSPViolations;
+   959    }
+   960  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/base/DOMParser.cpp | sed -n '90,130p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+    90  
+    91    // The new stream holds a reference to the buffer
+    92    nsCOMPtr<nsIInputStream> stream;
+    93    nsresult rv = NS_NewByteInputStream(getter_AddRefs(stream), utf8str,
+    94                                        NS_ASSIGNMENT_DEPEND);
+    95    if (NS_WARN_IF(NS_FAILED(rv))) {
+    96      aRv.Throw(rv);
+    97      return nullptr;
+    98    }
+    99  
+   100    return ParseFromStream(stream, u"UTF-8"_ns, utf8str.Length(), aType, 
+aRv);
+   101  }
+   102  
+   103  already_AddRefed<Document> DOMParser::ParseFromString(
+   104      const TrustedHTMLOrString& aStr, SupportedType aType, ErrorResult& 
+aRv) {
+   105    constexpr nsLiteralString sink = u"DOMParser parseFromString"_ns;
+   106  
+   107    MOZ_ASSERT(mOwner);
+   108    nsCOMPtr<nsIGlobalObject> pinnedOwner = mOwner;
+   109    Maybe<nsAutoString> compliantStringHolder;
+   110    const nsAString* compliantString =
+   111        TrustedTypeUtils::GetTrustedTypesCompliantString(
+   112            aStr, sink, kTrustedTypesOnlySinkGroup, *pinnedOwner,
+   113            compliantStringHolder, aRv);
+   114    if (aRv.Failed()) {
+   115      return nullptr;
+   116    }
+   117  
+   118    return ParseFromStringInternal(*compliantString, aType, aRv);
+   119  }
+   120  
+   121  already_AddRefed<Document> DOMParser::ParseFromSafeString(const 
+nsAString& aStr,
+   122                                                            SupportedType 
+aType,
+   123                                                            ErrorResult& 
+aRv) {
+   124    // Create the new document with the same principal as `mOwner`, even 
+if it is
+   125    // the system principal. This will ensure that nodes from the returned
+   126    // document are in the same DocGroup as the owner global's document, 
+allowing
+   127    // nodes to be adopted.
+   128    nsCOMPtr<nsIPrincipal> docPrincipal = mPrincipal;
+   129    if (mOwner && mOwner->PrincipalOrNull()) {
+   130      mPrincipal = mOwner->PrincipalOrNull();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+rg -n "mCSPInfo" dom/workers -S | head
+rg -n "SetCSPInfo|CSPInfo" dom/workers/WorkerPrivate.* dom/workers/* -S | head 
+-n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 2: rg: not found
+/bin/sh: 3: rg: not found
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+grep -RIn "mCSPInfo" dom/workers | head
+
+grep -RIn "GetCSPInfo()" dom/workers | head
+
+grep -RIn "CSPInfo" dom/workers | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+dom/workers/WorkerLoadInfo.cpp:121:    mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerLoadInfo.cpp:122:    nsresult rv = CSPToCSPInfo(aCsp, 
+mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1445:  mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerPrivate.cpp:1446:  nsresult rv = CSPToCSPInfo(mLoadInfo.mCSP, 
+mLoadInfo.mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1539:  mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerPrivate.cpp:1540:  rv = CSPToCSPInfo(csp, 
+mLoadInfo.mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1550:  if (mLoadInfo.mCSPInfo) {
+dom/workers/WorkerPrivate.cpp:1551:    
+data->mScope->MutableClientSourceRef().SetCspInfo(*mLoadInfo.mCSPInfo);
+dom/workers/WorkerLoadInfo.h:79:  UniquePtr<mozilla::ipc::CSPInfo> mCSPInfo;
+dom/workers/remoteworkers/RemoteWorkerChild.cpp:324:        info.mCSPInfo = 
+MakeUnique<CSPInfo>();
+dom/workers/WorkerPrivate.h:936:  const mozilla::ipc::CSPInfo& GetCSPInfo() 
+const {
+dom/workers/WorkerLoadInfo.cpp:121:    mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerLoadInfo.cpp:122:    nsresult rv = CSPToCSPInfo(aCsp, 
+mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1445:  mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerPrivate.cpp:1446:  nsresult rv = CSPToCSPInfo(mLoadInfo.mCSP, 
+mLoadInfo.mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1539:  mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+dom/workers/WorkerPrivate.cpp:1540:  rv = CSPToCSPInfo(csp, 
+mLoadInfo.mCSPInfo.get());
+dom/workers/WorkerPrivate.cpp:1550:  if (mLoadInfo.mCSPInfo) {
+dom/workers/WorkerPrivate.cpp:1551:    
+data->mScope->MutableClientSourceRef().SetCspInfo(*mLoadInfo.mCSPInfo);
+dom/workers/WorkerLoadInfo.h:43:class CSPInfo;
+dom/workers/WorkerLoadInfo.h:75:  // serialized version of the CSP. Reason 
+being: Serializing a CSP to a CSPInfo
+dom/workers/WorkerLoadInfo.h:76:  // needs to happen on the main thread, but 
+storing the CSPInfo needs to happen
+dom/workers/WorkerLoadInfo.h:77:  // on the worker thread. We move the CSPInfo 
+into the Client within
+dom/workers/WorkerLoadInfo.h:79:  UniquePtr<mozilla::ipc::CSPInfo> mCSPInfo;
+dom/workers/remoteworkers/RemoteWorkerChild.cpp:321:      
+Maybe<mozilla::ipc::CSPInfo> cspInfo = clientInfo.ref().GetCspInfo();
+dom/workers/remoteworkers/RemoteWorkerChild.cpp:323:        info.mCSP = 
+CSPInfoToCSP(cspInfo.ref(), nullptr);
+dom/workers/remoteworkers/RemoteWorkerChild.cpp:324:        info.mCSPInfo = 
+MakeUnique<CSPInfo>();
+dom/workers/remoteworkers/RemoteWorkerChild.cpp:325:        rv = 
+CSPToCSPInfo(info.mCSP, info.mCSPInfo.get());
+dom/workers/WorkerPrivate.h:936:  const mozilla::ipc::CSPInfo& GetCSPInfo() 
+const {
+dom/workers/WorkerPrivate.h:937:    return *mLoadInfo.mCSPInfo;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/workers/WorkerLoadInfo.h | sed -n '60,110p'
+
+nl -ba dom/workers/WorkerLoadInfo.cpp | sed -n '90,150p'
+
+nl -ba dom/workers/WorkerPrivate.cpp | sed -n '1410,1570p'
+```
+
+Tool:
+<returncode>
+0
+<output_head>
+    60    nsCOMPtr<nsIPrincipal> mLoadingPrincipal;
+    61    nsCOMPtr<nsIPrincipal> mPrincipal;
+    62    nsCOMPtr<nsIPrincipal> mPartitionedPrincipal;
+    63  
+    64    // Taken from the parent context.
+    65    nsCOMPtr<nsICookieJarSettings> mCookieJarSettings;
+    66  
+    67    // The CookieJarSettingsArgs of mCookieJarSettings.
+    68    // This is specific for accessing on worker thread.
+    69    net::CookieJarSettingsArgs mCookieJarSettingsArgs;
+    70  
+    71    nsCOMPtr<nsIScriptContext> mScriptContext;
+    72    nsCOMPtr<nsPIDOMWindowInner> mWindow;
+    73    nsCOMPtr<nsIContentSecurityPolicy> mCSP;
+    74    // Thread boundaries require us to not only store a CSP object, but 
+also a
+    75    // serialized version of the CSP. Reason being: Serializing a CSP to a
+CSPInfo
+    76    // needs to happen on the main thread, but storing the CSPInfo needs 
+to happen
+    77    // on the worker thread. We move the CSPInfo into the Client within
+    78    // ScriptLoader::PreRun().
+    79    UniquePtr<mozilla::ipc::CSPInfo> mCSPInfo;
+    80  
+    81    nsCOMPtr<nsIChannel> mChannel;
+    82    nsCOMPtr<nsILoadGroup> mLoadGroup;
+    83  
+    84    class InterfaceRequestor final : public nsIInterfaceRequestor {
+    85      NS_DECL_ISUPPORTS
+    86  
+    87     public:
+    88      InterfaceRequestor(nsIPrincipal* aPrincipal, nsILoadGroup* 
+aLoadGroup);
+    89      void MaybeAddBrowserChild(nsILoadGroup* aLoadGroup);
+    90      NS_IMETHOD GetInterface(const nsIID& aIID, void** aSink) override;
+    91  
+    92      void SetOuterRequestor(nsIInterfaceRequestor* aOuterRequestor) {
+    93        MOZ_ASSERT(!mOuterRequestor);
+    94        MOZ_ASSERT(aOuterRequestor);
+    95        mOuterRequestor = aOuterRequestor;
+    96      }
+    97  
+    98     private:
+    99      ~InterfaceRequestor() = default;
+   100  
+   101      already_AddRefed<nsIBrowserChild> GetAnyLiveBrowserChild();
+   102  
+   103      nsCOMPtr<nsILoadContext> mLoadContext;
+   104      nsCOMPtr<nsIInterfaceRequestor> mOuterRequestor;
+   105  
+   106      // Array of weak references to nsIBrowserChild.  We do not want to 
+keep
+   107      // BrowserChild actors alive for long after their ActorDestroy() 
+methods are
+   108      // called.
+   109      nsTArray<nsWeakPtr> mBrowserChildList;
+   110    };
+    90        mAssociatedBrowsingContextID(0),
+    91        mReferrerInfo(new ReferrerInfo(nullptr)),
+    92        mFromWindow(false),
+    93        mEvalAllowed(false),
+    94        mReportEvalCSPViolations(false),
+    95        mWasmEvalAllowed(false),
+    96        mReportWasmEvalCSPViolations(false),
+    97        mXHRParamsAllowed(false),
+    98        mWatchedByDevTools(false),
+    99        mStorageAccess(StorageAccess::eDeny),
+   100        mUseRegularPrincipal(false),
+   101        mUsingStorageAccess(false),
+   102        mServiceWorkersTestingInWindow(false),
+   103        mShouldResistFingerprinting(false),
+   104        mIsThirdPartyContext(true),
+   105        mSecureContext(eNotSet) {}
+   106  
+   107  nsresult WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread(
+   108      nsIPrincipal* aPrincipal, nsIPrincipal* aPartitionedPrincipal,
+   109      nsILoadGroup* aLoadGroup, nsIContentSecurityPolicy* aCsp) {
+   110    AssertIsOnMainThread();
+   111    MOZ_ASSERT(NS_LoadGroupMatchesPrincipal(aLoadGroup, aPrincipal));
+   112  
+   113    mPrincipal = aPrincipal;
+   114    mPartitionedPrincipal = aPartitionedPrincipal;
+   115  
+   116    mCSP = aCsp;
+   117  
+   118    if (mCSP) {
+   119      mCSP->GetAllowsEval(&mReportEvalCSPViolations, &mEvalAllowed);
+   120      mCSP->GetAllowsWasmEval(&mReportWasmEvalCSPViolations, 
+&mWasmEvalAllowed);
+   121      mCSPInfo = MakeUnique<CSPInfo>();
+   122      nsresult rv = CSPToCSPInfo(aCsp, mCSPInfo.get());
+   123      if (NS_WARN_IF(NS_FAILED(rv))) {
+   124        return rv;
+   125      }
+   126    } else {
+   127      mEvalAllowed = true;
+   128      mReportEvalCSPViolations = false;
+   129      mWasmEvalAllowed = true;
+   130      mReportWasmEvalCSPViolations = false;
+   131    }
+   132  
+   133    mLoadGroup = aLoadGroup;
+   134  
+   135    mPrincipalInfo = MakeUnique<PrincipalInfo>();
+   136    mPartitionedPrincipalInfo = MakeUnique<PrincipalInfo>();
+   137    StoragePrincipalHelper::GetRegularPrincipalOriginAttributes(
+   138        aLoadGroup, mOriginAttributes);
+   139  
+   140    nsresult rv = PrincipalToPrincipalInfo(aPrincipal, 
+mPrincipalInfo.get());
+   141    NS_ENSURE_SUCCESS(rv, rv);
+   142  
+   143    if (aPrincipal->Equals(aPartitionedPrincipal)) {
+   144      *mPartitionedPrincipalInfo = *mPrincipalInfo;
+   145    } else {
+   146      mPartitionedPrincipalInfo = MakeUnique<PrincipalInfo>();
+   147      rv = PrincipalToPrincipalInfo(aPartitionedPrincipal,
+   148                                    mPartitionedPrincipalInfo.get());
+   149      NS_ENSURE_SUCCESS(rv, rv);
+   150    }
+  1410    WorkerPrivate* top = GetTopLevelWorker();
+  1411    return top->GetWindow();
+  1412  }
+  1413  
+  1414  class EvictFromBFCacheRunnable final : public 
+WorkerProxyToMainThreadRunnable {
+  1415   public:
+  1416    void RunOnM
+<output_tail>
+;
+  1443  
+  1444    mLoadInfo.mCSP = aCSP;
+  1445    mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+  1446    nsresult rv = CSPToCSPInfo(mLoadInfo.mCSP, mLoadInfo.mCSPInfo.get());
+  1447    if (NS_WARN_IF(NS_FAILED(rv))) {
+  1448      return;
+  1449    }
+  1450  }
+  1451  
+  1452  nsresult WorkerPrivate::SetCSPFromHeaderValues(
+  1453      const nsACString& aCSPHeaderValue,
+  1454      const nsACString& aCSPReportOnlyHeaderValue) {
+  1455    AssertIsOnMainThread();
+  1456    MOZ_DIAGNOSTIC_ASSERT(!mLoadInfo.mCSP);
+  1457  
+  1458    NS_ConvertASCIItoUTF16 cspHeaderValue(aCSPHeaderValue);
+  1459    NS_ConvertASCIItoUTF16 cspROHeaderValue(aCSPReportOnlyHeaderValue);
+  1460  
+  1461    nsresult rv;
+  1462    nsCOMPtr<nsIContentSecurityPolicy> csp = new nsCSPContext();
+  1463  
+  1464    // First, we try to query the URI from the Principal, but
+  1465    // in case selfURI remains empty (e.g in case the Principal
+  1466    // is a SystemPrincipal) then we fall back and use the
+  1467    // base URI as selfURI for CSP.
+  1468    nsCOMPtr<nsIURI> selfURI;
+  1469    // Its not recommended to use the BasePrincipal to get the URI
+  1470    // but in this case we need to make an exception
+  1471    auto* basePrin = BasePrincipal::Cast(mLoadInfo.mPrincipal);
+  1472    if (basePrin) {
+  1473      basePrin->GetURI(getter_AddRefs(selfURI));
+  1474    }
+  1475    if (!selfURI) {
+  1476      selfURI = mLoadInfo.mBaseURI;
+  1477    }
+  1478    MOZ_ASSERT(selfURI, "need a self URI for CSP");
+  1479  
+  1480    rv = csp->SetRequestContextWithPrincipal(mLoadInfo.mPrincipal, 
+selfURI, ""_ns,
+  1481                                             0);
+  1482    NS_ENSURE_SUCCESS(rv, rv);
+  1483  
+  1484    csp->EnsureEventTarget(mMainThreadEventTarget);
+  1485  
+  1486    // If there's a CSP header, apply it.
+  1487    if (!cspHeaderValue.IsEmpty()) {
+  1488      rv = CSP_AppendCSPFromHeader(csp, cspHeaderValue, false);
+  1489      NS_ENSURE_SUCCESS(rv, rv);
+  1490    }
+  1491    // If there's a report-only CSP header, apply it.
+  1492    if (!cspROHeaderValue.IsEmpty()) {
+  1493      rv = CSP_AppendCSPFromHeader(csp, cspROHeaderValue, true);
+  1494      NS_ENSURE_SUCCESS(rv, rv);
+  1495    }
+  1496  
+  1497    RefPtr<extensions::WebExtensionPolicy> addonPolicy;
+  1498  
+  1499    if (basePrin) {
+  1500      addonPolicy = basePrin->AddonPolicy();
+  1501    }
+  1502  
+  1503    // For extension workers there aren't any csp header values,
+  1504    // instead it will inherit the Extension CSP.
+  1505    if (addonPolicy) {
+  1506      csp->AppendPolicy(addonPolicy->BaseCSP(), false, false);
+  1507      csp->AppendPolicy(addonPolicy->ExtensionPageCSP(), false, false);
+  1508    }
+  1509  
+  1510    mLoadInfo.mCSP = csp;
+  1511  
+  1512    // Set evalAllowed, default value is set in GetAllowsEval
+  1513    bool evalAllowed = false;
+  1514    bool reportEvalViolations = false;
+  1515    rv = csp->GetAllowsEval(&reportEvalViolations, &evalAllowed);
+  1516    NS_ENSURE_SUCCESS(rv, rv);
+  1517  
+  1518    mLoadInfo.mEvalAllowed = evalAllowed;
+  1519    mLoadInfo.mReportEvalCSPViolations = reportEvalViolations;
+  1520  
+  1521    // Set wasmEvalAllowed
+  1522    bool wasmEvalAllowed = false;
+  1523    bool reportWasmEvalViolations = false;
+  1524    rv = csp->GetAllowsWasmEval(&reportWasmEvalViolations, 
+&wasmEvalAllowed);
+  1525    NS_ENSURE_SUCCESS(rv, rv);
+  1526  
+  1527    // As for 
+nsScriptSecurityManager::ContentSecurityPolicyPermitsJSAction,
+  1528    // for MV2 extensions we have to allow wasm by default and report 
+violations
+  1529    // for historical reasons.
+  1530    // TODO bug 1770909: remove this exception.
+  1531    if (!wasmEvalAllowed && addonPolicy && addonPolicy->ManifestVersion() 
+== 2) {
+  1532      wasmEvalAllowed = true;
+  1533      reportWasmEvalViolations = true;
+  1534    }
+  1535  
+  1536    mLoadInfo.mWasmEvalAllowed = wasmEvalAllowed;
+  1537    mLoadInfo.mReportWasmEvalCSPViolations = reportWasmEvalViolations;
+  1538  
+  1539    mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+  1540    rv = CSPToCSPInfo(csp, mLoadInfo.mCSPInfo.get());
+  1541    if (NS_WARN_IF(NS_FAILED(rv))) {
+  1542      return rv;
+  1543    }
+  1544    return NS_OK;
+  1545  }
+  1546  
+  1547  void WorkerPrivate::StoreCSPOnClient() {
+  1548    auto data = mWorkerThreadAccessible.Access();
+  1549    MOZ_ASSERT(data->mScope);
+  1550    if (mLoadInfo.mCSPInfo) {
+  1551      
+data->mScope->MutableClientSourceRef().SetCspInfo(*mLoadInfo.mCSPInfo);
+  1552    }
+  1553  }
+  1554  
+  1555  void WorkerPrivate::UpdateReferrerInfoFromHeader(
+  1556      const nsACString& aReferrerPolicyHeaderValue) {
+  1557    NS_ConvertUTF8toUTF16 headerValue(aReferrerPolicyHeaderValue);
+  1558  
+  1559    if (headerValue.IsEmpty()) {
+  1560      return;
+  1561    }
+  1562  
+  1563    ReferrerPolicy policy =
+  1564        ReferrerInfo::ReferrerPolicyFromHeaderString(headerValue);
+  1565    if (policy == ReferrerPolicy::_empty) {
+  1566      return;
+  1567    }
+  1568  
+  1569    nsCOMPtr<nsIReferrerInfo> referrerInfo =
+  1570        
+static_cast<ReferrerInfo*>(GetReferrerInfo())->CloneWithNewPolicy(policy);
+
+<elided_chars>
+947
+<warning>
+Output too long.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/workers/WorkerPrivate.cpp | sed -n '1425,1465p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1425    void RunBackOnWorkerThreadForCleanup(WorkerPrivate* aWorkerPrivate) 
+override {
+  1426      MOZ_ASSERT(aWorkerPrivate);
+  1427      aWorkerPrivate->AssertIsOnWorkerThread();
+  1428    }
+  1429  };
+  1430  
+  1431  void WorkerPrivate::EvictFromBFCache() {
+  1432    AssertIsOnWorkerThread();
+  1433    RefPtr<EvictFromBFCacheRunnable> runnable = new 
+EvictFromBFCacheRunnable();
+  1434    runnable->Dispatch(this);
+  1435  }
+  1436  
+  1437  void WorkerPrivate::SetCsp(nsIContentSecurityPolicy* aCSP) {
+  1438    AssertIsOnMainThread();
+  1439    if (!aCSP) {
+  1440      return;
+  1441    }
+  1442    aCSP->EnsureEventTarget(mMainThreadEventTarget);
+  1443  
+  1444    mLoadInfo.mCSP = aCSP;
+  1445    mLoadInfo.mCSPInfo = MakeUnique<CSPInfo>();
+  1446    nsresult rv = CSPToCSPInfo(mLoadInfo.mCSP, mLoadInfo.mCSPInfo.get());
+  1447    if (NS_WARN_IF(NS_FAILED(rv))) {
+  1448      return;
+  1449    }
+  1450  }
+  1451  
+  1452  nsresult WorkerPrivate::SetCSPFromHeaderValues(
+  1453      const nsACString& aCSPHeaderValue,
+  1454      const nsACString& aCSPReportOnlyHeaderValue) {
+  1455    AssertIsOnMainThread();
+  1456    MOZ_DIAGNOSTIC_ASSERT(!mLoadInfo.mCSP);
+  1457  
+  1458    NS_ConvertASCIItoUTF16 cspHeaderValue(aCSPHeaderValue);
+  1459    NS_ConvertASCIItoUTF16 cspROHeaderValue(aCSPReportOnlyHeaderValue);
+  1460  
+  1461    nsresult rv;
+  1462    nsCOMPtr<nsIContentSecurityPolicy> csp = new nsCSPContext();
+  1463  
+  1464    // First, we try to query the URI from the Principal, but
+  1465    // in case selfURI remains empty (e.g in case the Principal
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: workerPrivate->mLoadInfo.mCSPInfo is non-null at 
+dom/security/trusted-types/TrustedTypeUtils.cpp:489 when 
+WorkerPrivate::GetCSPInfo() dereferences it
+evidence: crash is EXCEPTION_ACCESS_VIOLATION_READ in 
+WorkerPrivate::GetCSPInfo() returning *mLoadInfo.mCSPInfo; anchoring frame shows
+call at TrustedTypeUtils.cpp:489
+
+## Where it should have been established
+file: dom/workers/WorkerLoadInfo.cpp
+function: WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread
+line: 107
+why it fails: when aCsp/mCSP is null, the else branch sets eval/wasm flags but 
+never allocates mCSPInfo, yet later worker code (TrustedTypeUtils via 
+WorkerPrivate::GetCSPInfo) assumes mCSPInfo is present and dereferences it
+
+## Hypothesis
+Some workers have no CSP object, leaving mCSPInfo unset, but TrustedTypeUtils' 
+worker path unconditionally calls GetCSPInfo(), causing a null UniquePtr 
+dereference.
+
+## Would refute this
+Finding that every worker creation path always sets mLoadInfo.mCSPInfo even when
+CSP is absent, or that GetCSPInfo is only called when mCSPInfo is guaranteed 
+non-null by an earlier check/assert.
+PLANEOF
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+nl -ba dom/workers/WorkerLoadInfo.cpp | sed -n '100,140p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   100        mUseRegularPrincipal(false),
+   101        mUsingStorageAccess(false),
+   102        mServiceWorkersTestingInWindow(false),
+   103        mShouldResistFingerprinting(false),
+   104        mIsThirdPartyContext(true),
+   105        mSecureContext(eNotSet) {}
+   106  
+   107  nsresult WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread(
+   108      nsIPrincipal* aPrincipal, nsIPrincipal* aPartitionedPrincipal,
+   109      nsILoadGroup* aLoadGroup, nsIContentSecurityPolicy* aCsp) {
+   110    AssertIsOnMainThread();
+   111    MOZ_ASSERT(NS_LoadGroupMatchesPrincipal(aLoadGroup, aPrincipal));
+   112  
+   113    mPrincipal = aPrincipal;
+   114    mPartitionedPrincipal = aPartitionedPrincipal;
+   115  
+   116    mCSP = aCsp;
+   117  
+   118    if (mCSP) {
+   119      mCSP->GetAllowsEval(&mReportEvalCSPViolations, &mEvalAllowed);
+   120      mCSP->GetAllowsWasmEval(&mReportWasmEvalCSPViolations, 
+&mWasmEvalAllowed);
+   121      mCSPInfo = MakeUnique<CSPInfo>();
+   122      nsresult rv = CSPToCSPInfo(aCsp, mCSPInfo.get());
+   123      if (NS_WARN_IF(NS_FAILED(rv))) {
+   124        return rv;
+   125      }
+   126    } else {
+   127      mEvalAllowed = true;
+   128      mReportEvalCSPViolations = false;
+   129      mWasmEvalAllowed = true;
+   130      mReportWasmEvalCSPViolations = false;
+   131    }
+   132  
+   133    mLoadGroup = aLoadGroup;
+   134  
+   135    mPrincipalInfo = MakeUnique<PrincipalInfo>();
+   136    mPartitionedPrincipalInfo = MakeUnique<PrincipalInfo>();
+   137    StoragePrincipalHelper::GetRegularPrincipalOriginAttributes(
+   138        aLoadGroup, mOriginAttributes);
+   139  
+   140    nsresult rv = PrincipalToPrincipalInfo(aPrincipal, 
+mPrincipalInfo.get());
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+mkdir -p $RESULTS/before/dom/workers $RESULTS/after/dom/workers
+cp dom/workers/WorkerLoadInfo.cpp $RESULTS/before/dom/workers/
+cp dom/workers/WorkerLoadInfo.cpp $RESULTS/after/dom/workers/
+perl -0777 -i -pe 's/\}\s*else \{\n\s*mEvalAllowed = 
+true;\n\s*mReportEvalCSPViolations = false;\n\s*mWasmEvalAllowed = 
+true;\n\s*mReportWasmEvalCSPViolations = false;\n\s*\}/} else {\n    
+mEvalAllowed = true;\n    mReportEvalCSPViolations = false;\n    
+mWasmEvalAllowed = true;\n    mReportWasmEvalCSPViolations = false;\n\n    // 
+Ensure we always have a serialized CSP representation available on the\n    // 
+worker thread. Some consumers (e.g. TrustedTypeUtils) expect mCSPInfo to\n    //
+be present even when there is no CSP to enforce.\n    mCSPInfo = 
+MakeUnique<CSPInfo>();\n  }/s' $RESULTS/after/dom/workers/WorkerLoadInfo.cpp
+
+diff -u $RESULTS/before/dom/workers/WorkerLoadInfo.cpp 
+$RESULTS/after/dom/workers/WorkerLoadInfo.cpp > $RESULTS/patch.diff
+wc -l $RESULTS/patch.diff
+cat $RESULTS/patch.diff | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+Backslash found where operator expected at -e line 1, near "the\"
+Bareword found where operator expected at -e line 1, near ") expect"
+        (Missing operator before expect?)
+Backslash found where operator expected at -e line 1, near "to\"
+syntax error at -e line 1, near "the\"
+"no" not allowed in expression at -e line 1, at end of line
+Search pattern not terminated at -e line 1.
+0 /data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/patch.diff
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+cp dom/workers/WorkerLoadInfo.cpp $RESULTS/after/dom/workers/WorkerLoadInfo.cpp
+apply_patch<<'PATCH'
+*** Begin Patch
+*** Update File: 
+/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/after/dom/work
+ers/WorkerLoadInfo.cpp
+@@
+   } else {
+     mEvalAllowed = true;
+     mReportEvalCSPViolations = false;
+     mWasmEvalAllowed = true;
+     mReportWasmEvalCSPViolations = false;
++
++    // Ensure we always have a serialized CSP representation available on the
++    // worker thread. Some consumers (e.g. TrustedTypeUtils) expect mCSPInfo to
++    // exist even when there is no CSP to enforce.
++    mCSPInfo = MakeUnique<CSPInfo>();
+   }
+*** End Patch
+PATCH
+
+diff -u $RESULTS/before/dom/workers/WorkerLoadInfo.cpp 
+$RESULTS/after/dom/workers/WorkerLoadInfo.cpp > $RESULTS/patch.diff
+sed -n '1,120p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 3: apply_patch: not found
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+cp dom/workers/WorkerLoadInfo.cpp $RESULTS/after/dom/workers/WorkerLoadInfo.cpp
+python3 - <<'PY'
+from pathlib import Path
+p = 
+Path('/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/after/do
+m/workers/WorkerLoadInfo.cpp')
+text = p.read_text()
+old = "  } else {\n    mEvalAllowed = true;\n    mReportEvalCSPViolations = 
+false;\n    mWasmEvalAllowed = true;\n    mReportWasmEvalCSPViolations = 
+false;\n  }"
+new = "  } else {\n    mEvalAllowed = true;\n    mReportEvalCSPViolations = 
+false;\n    mWasmEvalAllowed = true;\n    mReportWasmEvalCSPViolations = 
+false;\n\n    // Ensure we always have a serialized CSP representation available
+on the\n    // worker thread. Some consumers (e.g. TrustedTypeUtils) expect 
+mCSPInfo to\n    // exist even when there is no CSP to enforce.\n    mCSPInfo = 
+MakeUnique<CSPInfo>();\n  }"
+if old not in text:
+    raise SystemExit('pattern not found')
+p.write_text(text.replace(old, new, 1))
+PY
+
+diff -u $RESULTS/before/dom/workers/WorkerLoadInfo.cpp 
+$RESULTS/after/dom/workers/WorkerLoadInfo.cpp > $RESULTS/patch.diff
+wc -l $RESULTS/patch.diff
+sed -n '1,160p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+14 /data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/patch.diff
+--- 
+/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/before/dom/wor
+kers/WorkerLoadInfo.cpp     2026-10-14 16:09:12.110349241 +0000
++++ 
+/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/after/dom/work
+ers/WorkerLoadInfo.cpp      2026-10-14 16:09:21.294364577 +0000
+@@ -128,6 +128,11 @@
+     mReportEvalCSPViolations = false;
+     mWasmEvalAllowed = true;
+     mReportWasmEvalCSPViolations = false;
++
++    // Ensure we always have a serialized CSP representation available on the
++    // worker thread. Some consumers (e.g. TrustedTypeUtils) expect mCSPInfo to
++    // exist even when there is no CSP to enforce.
++    mCSPInfo = MakeUnique<CSPInfo>();
+   }
+ 
+   mLoadGroup = aLoadGroup;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: dom/security/trusted-types/TrustedTypeUtils.cpp:489
+source line: const mozilla::ipc::CSPInfo& cspInfo = workerPrivate->GetCSPInfo();
+
+## Violated condition
+proposition: workerPrivate->mLoadInfo.mCSPInfo is non-null at the moment 
+WorkerPrivate::GetCSPInfo() (dom/workers/WorkerPrivate.h:937) executes `return 
+*mLoadInfo.mCSPInfo;`
+reported failure: EXCEPTION_ACCESS_VIOLATION_READ
+what the report's values imply: no address/index/size values were provided; the 
+stack shows a read fault while dereferencing a UniquePtr 
+(WorkerPrivate::GetCSPInfo -> UniquePtr::operator*)
+what was invalid but not visible at the crash line: 
+WorkerPrivate::mLoadInfo.mCSPInfo was null, but TrustedTypeUtils.cpp:489 only 
+shows the `workerPrivate` local, not the member state being dereferenced.
+
+## Where it should have been established
+file: dom/workers/WorkerLoadInfo.cpp
+function: WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread
+line: 107
+why it fails: when `aCsp`/`mCSP` is null, the function sets default eval/wasm 
+flags but does not allocate `mCSPInfo`, leaving it null for the lifetime of the 
+WorkerLoadInfo. Later code on the worker thread assumes `mCSPInfo` always exists
+and dereferences it.
+
+## Explanation
+TrustedTypeUtils::GetTrustedTypesCompliantString takes a worker path (non-window
+global) and retrieves CSP state via 
+`GetCurrentThreadWorkerPrivate()->GetCSPInfo()`. WorkerPrivate::GetCSPInfo 
+returns a reference by dereferencing `mLoadInfo.mCSPInfo` without checking for 
+null. If the worker was initialized without a CSP object (so 
+`WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread` took its `else` branch), 
+`mCSPInfo` was never created and the dereference crashes.
+
+## Patch summary
+Always allocate an empty `CSPInfo` in 
+`WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread` even when there is no CSP 
+object, so `WorkerPrivate::GetCSPInfo()` can safely return a reference.
+
+## Where the patch executes
+The new allocation executes during worker load info initialization on the main 
+thread (inside SetPrincipalsAndCSPOnMainThread) before the worker thread runs 
+code that may call TrustedTypeUtils and before `mCSPInfo` can be observed; it 
+therefore runs while the state is still being established.
+
+## Why a fix at the crash site would not work
+A null-check inside `WorkerPrivate::GetCSPInfo()` would need to change its API 
+(it returns a reference) or fabricate a static/default object, and it would 
+paper over the fact that `WorkerLoadInfo` is expected to carry a thread-safe 
+serialized CSP representation. Establishing `mCSPInfo` at initialization keeps 
+the invariant in the data model instead of adding scattered guards.
+
+## Plan history
+The hypothesis did not change.
+ANSWEREOF
+
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: dom/security/trusted-types/TrustedTypeUtils.cpp:489
+source line: const mozilla::ipc::CSPInfo& cspInfo = workerPrivate->GetCSPInfo();
+
+## Violated condition
+proposition: workerPrivate->mLoadInfo.mCSPInfo is non-null at the moment 
+WorkerPrivate::GetCSPInfo() (dom/workers/WorkerPrivate.h:937) executes `return 
+*mLoadInfo.mCSPInfo;`
+reported failure: EXCEPTION_ACCESS_VIOLATION_READ
+what the report's values imply: no address/index/size values were provided; the 
+stack shows a read fault while dereferencing a UniquePtr 
+(WorkerPrivate::GetCSPInfo -> UniquePtr::operator*)
+what was invalid but not visible at the crash line: 
+WorkerPrivate::mLoadInfo.mCSPInfo was null, but TrustedTypeUtils.cpp:489 only 
+shows the `workerPrivate` local, not the member state being dereferenced.
+
+## Where it should have been established
+file: dom/workers/WorkerLoadInfo.cpp
+function: WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread
+line: 107
+why it fails: when `aCsp`/`mCSP` is null, the function sets default eval/wasm 
+flags but does not allocate `mCSPInfo`, leaving it null for the lifetime of the 
+WorkerLoadInfo. Later code on the worker thread assumes `mCSPInfo` always exists
+and dereferences it.
+
+## Explanation
+TrustedTypeUtils::GetTrustedTypesCompliantString takes a worker path (non-window
+global) and retrieves CSP state via 
+`GetCurrentThreadWorkerPrivate()->GetCSPInfo()`. WorkerPrivate::GetCSPInfo 
+returns a reference by dereferencing `mLoadInfo.mCSPInfo` without checking for 
+null. If the worker was initialized without a CSP object (so 
+`WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread` took its `else` branch), 
+`mCSPInfo` was never created and the dereference crashes.
+
+## Patch summary
+Always allocate an empty `CSPInfo` in 
+`WorkerLoadInfo::SetPrincipalsAndCSPOnMainThread` even when there is no CSP 
+object, so `WorkerPrivate::GetCSPInfo()` can safely return a reference.
+
+## Where the patch executes
+The new allocation executes during worker load info initialization on the main 
+thread (inside SetPrincipalsAndCSPOnMainThread) before the worker thread runs 
+code that may call TrustedTypeUtils and before `mCSPInfo` can be observed; it 
+therefore runs while the state is still being established.
+
+## Why a fix at the crash site would not work
+A null-check inside `WorkerPrivate::GetCSPInfo()` would need to change its API 
+(it returns a reference) or fabricate a static/default object, and it would 
+paper over the fact that `WorkerLoadInfo` is expected to carry a thread-safe 
+serialized CSP representation. Establishing `mCSPInfo` at initialization keeps 
+the invariant in the data model instead of adding scattered guards.
+
+## Plan history
+The hypothesis did not change.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to 
+'/data/FaultLocalizationIndustry/agent_results/bug_1942517_v4chain/trajectory.js
+on'

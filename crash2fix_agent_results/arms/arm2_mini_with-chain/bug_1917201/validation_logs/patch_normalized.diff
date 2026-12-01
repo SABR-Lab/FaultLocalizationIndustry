@@ -1,0 +1,37 @@
+--- before/netwerk/wifi/nsWifiMonitor.cpp
++++ after/netwerk/wifi/nsWifiMonitor.cpp
+@@ -381,10 +381,30 @@
+     bool aAccessPointsChanged) {
+   MOZ_ASSERT(NS_IsMainThread());
+   LOG(("Sending wifi access points to the listeners"));
+-  for (auto& listener : mListeners) {
+-    if (!listener.mHasSentData || aAccessPointsChanged) {
+-      listener.mHasSentData = true;
+-      listener.mListener->OnChange(aAccessPoints);
++
++  // OnChange() can synchronously re-enter nsWifiMonitor (e.g. StopWatching)
++  // and mutate mListeners. Iterate over a snapshot to avoid invalidating
++  // nsTArray iterators and crashing in ElementAt().
++  AutoTArray<RefPtr<nsIWifiListener>, 8> listeners;
++  listeners.SetCapacity(mListeners.Length());
++  for (auto& holder : mListeners) {
++    listeners.AppendElement(holder.mListener);
++  }
++
++  for (const auto& l : listeners) {
++    auto idx = mListeners.IndexOf(
++        WifiListenerHolder(l), 0,
++        [](const WifiListenerHolder& elt, const WifiListenerHolder& toFind) {
++          return toFind.mListener == elt.mListener ? 0 : 1;
++        });
++
++    if (idx == nsTArray<WifiListenerHolder>::NoIndex) {
++      continue;
++    }
++
++    if (!mListeners[idx].mHasSentData || aAccessPointsChanged) {
++      mListeners[idx].mHasSentData = true;
++      l->OnChange(aAccessPoints);
+     }
+   }
+   return NS_OK;

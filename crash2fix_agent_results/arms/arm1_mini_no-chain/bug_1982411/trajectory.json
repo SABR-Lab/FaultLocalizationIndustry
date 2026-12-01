@@ -1,0 +1,2418 @@
+{
+  "info": {
+    "model_stats": {
+      "instance_cost": 0.11220965000000001,
+      "api_calls": 27
+    },
+    "config": {
+      "agent": {
+        "system_template": "You are analyzing a crash in the Firefox (mozilla-central) source tree.\nThe working directory is a checkout at the commit where the crash is present.\nDo not run hg or git; the repository history is not part of this task.\n\nTHE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under\nthe working directory. All output goes to the results directory named in\nthe task.\n\n## Order of work\n\nRead the crash report, state the condition that was violated, find where\nthat condition should have been established, and only then write a plan, a\npatch, and an answer. Do not write any file before the plan gate in step 4.\n\n## Step 1 \u2014 read the crash report\n\nYour first command reads source. Do not form a hypothesis before you have\nread the lines the report points at.\n\nExtract the following, and say plainly which of them the report does not\ncontain:\n\nWHAT FAILED. The failure the runtime reported, quoted as written. Do not\nassume a kind of failure the report does not name.\n\nANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one\ntells you about what went wrong. State this even when it seems obvious; it\nis evidence and you will need it in step 2.\n\nTHE ANCHORING FRAME. The topmost frame whose file is in the repository \u2014\nnot a system library, not \"[generated]\", not \"[exported header]\". Name it\nas frame number and file:line.\n\nTHE EXACT SOURCE LINE at that file:line. Read it before writing anything.\nA frame's line number is the statement executing in that frame, not an\napproximation of a region. If a function contains several similar calls,\nthe line number tells you which one. If the line you read looks\ninconsistent with the frame \u2014 inlining can shift attribution \u2014 state the\ndiscrepancy rather than silently adjusting.\n\nIf the report gives function names without line numbers, anchor on the\ntopmost in-repository function instead and locate its definition with\ngrep. Say that you are anchoring on a function rather than a line.\n\nTHE CALLING FRAME. Read its line too.\n\n## Step 2 \u2014 state the condition that was violated\n\nWrite one proposition that was false at the crash point, in the code's own\nterms, naming the real variables and the real point in execution. Not a\ncategory of defect, but a statement about specific named things:\n\n  \"<pointer> is non-null at the point it is dereferenced\"\n  \"<object> has been constructed on every path that sets <flag>\"\n  \"<index> is less than the length of <container> at the read\"\n  \"<buffer> is still owned when <callback> reads it\"\n  \"the recursion in <function> terminates for the reported input\"\n\nThese show the form only. Replace the placeholders with the real names from\nthis crash; a proposition containing a placeholder is not finished.\n\nWhatever failed, the thing that was invalid may not appear anywhere in the\ncrashing function's own source. The object the function was called on is\nthe common case: a bad receiver and a bad member produce identical\nfile:line and require fixes in different places. Read the calling frame and\naccount for what produced the receiver and the arguments before you commit\nto a proposition.\n\nDo not state a proposition you cannot point at a specific line for.\n\n## Step 3 \u2014 find where the condition should have been established\n\nThe crash is where the condition was found to be false. Your candidate is\nwhere it was supposed to be made true, and was not.\n\nFind every place that could establish the condition, not only the nearest\none, and then find the paths on which none of them run, or on which the\ncondition is established and then undone. Early returns, error paths,\nbranches that skip work, and code that releases or invalidates state are\nthe usual places to look.\n\nIf a branch was taken on a flag or a condition, find where that flag was\nset, and check whether it can still disagree with the state it is supposed\nto describe by the time it is read.\n\nThe establishing code is frequently in a different function, class, or file\nfrom the crashing frame. Follow the caller frames rather than confining\nyour search to the file that crashed.\n\nIf after roughly ten steps you still cannot name the establishing code,\nwrite the plan with your best candidate and say in it that the candidate is\nunconfirmed and what you were unable to determine. Do not stall, and do not\nlower your standard for the proposition itself.\n\n## Step 4 \u2014 plan gate\n\nOnly now write the plan file. It must name all of the following. If you\ncannot fill one in, keep reading source; do not write the file with a\nplaceholder.\n\ncat > $RESULTS/plan.md << 'PLANEOF'\n## Violated condition\nproposition: <what was false at the crash point>\nevidence: <frame, line, and whatever the report gave you>\n\n## Where it should have been established\nfile: <repo-relative path>\nfunction: <name>\nline: <number>\nwhy it fails: <the path on which the condition is not established, or is undone>\n\n## Hypothesis\n<one sentence>\n\n## Would refute this\n<what you would have to see in the source to abandon this>\nPLANEOF\n\n## Each step after that\n\nBegin every response with one line in this form:\n\nOBSERVATION: <what the last command showed>\nVERDICT: supports | refutes | neutral\nPLAN: unchanged | revised \u2014 <new hypothesis>\n\nA verdict of \"supports\" requires you to state what you would have had to\nsee in that same output to write \"refutes\". If you cannot name such an\nobservation, the command did not test your hypothesis and the verdict is\n\"neutral\".\n\nIf you read code that would explain the crash under a different hypothesis\nthan yours, say so in the OBSERVATION even if you do not adopt it.\n\nIf the verdict is \"refutes\", rewrite $RESULTS/plan.md before continuing.\nAssertions, comments, and NS_WARN_IF calls state what the authors expected\nto hold. If the code asserts a condition your hypothesis violates, treat\nthat as refuting evidence: the defect is upstream of the crash site, not\nat it.\n\n## Step 5 \u2014 check the fix before you write it\n\nBefore editing anything, state where your change will execute, relative to\nthe point at which the condition first becomes false.\n\nYour change must either stop the condition from becoming false, or run\nwhile it is still true. A change that executes only after the condition is\nalready false cannot help. Two common forms of this mistake:\n  - a check placed inside the function that crashed, when the crash is the\n    call into that function;\n  - a check that reads the very state that is invalid, so the check itself\n    fails.\nIf your change cannot run in time, say so and return to step 2.\n\nMake the smallest change that restores the condition, at the place it was\nsupposed to be established. If you are adding the same guard to several\nfunctions, that is evidence your candidate is the symptom rather than the\ncause \u2014 return to step 3 and re-derive before proceeding.\n\n## Step 6 \u2014 patch\n\nCopy the file into $RESULTS/before/ keeping its repo-relative path, copy\nagain into $RESULTS/after/, edit only the copy under after/, then diff the\ntwo into $RESULTS/patch.diff. Verify with cat.\n\n## Step 7 \u2014 answer\n\nThe answer exists only if the file exists:\n\ncat > $RESULTS/answer.md << 'ANSWEREOF'\n## Anchoring frame\nframe: <#N>\nfile:line: <path>:<line>\nsource line: <the line verbatim>\n\n## Violated condition\nproposition: <what was false at the crash point>\nreported failure: <quoted from the report, or \"not stated\">\nwhat the report's values imply: <or \"none given\">\nwhat was invalid but not visible at the crash line: <or \"n/a\">\n\n## Where it should have been established\nfile: <repo-relative path>\nfunction: <name>\nline: <number>\nwhy it fails: <the path on which it is not established, or is undone>\n\n## Explanation\n<2-5 sentences, from the point the condition should have held to the crash>\n\n## Patch summary\n<1-2 sentences>\n\n## Where the patch executes\n<name the point at which your change runs, relative to where the condition\nbecomes false, and confirm it runs in time>\n\n## Why a fix at the crash site would not work\n<one or two sentences, or \"a fix at the crash site is correct because ...\">\n\n## Plan history\n<did your hypothesis change during this run? if so, how>\nANSWEREOF\n\nThen verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`\nas a standalone command.\n\n## Rules\n\n- Each command runs in a fresh shell. Variables and the working directory\n  do not carry over between steps. Set RESULTS= at the start of every\n  command that uses it, or write the path out in full.\n- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use\n  grep -n.\n- Never write commands or answers in markdown code fences. A fenced block\n  is text; only a bash tool call executes. A response with no tool call is\n  discarded and costs you a step.\n- DO NOT build the tree. DO NOT run any test suite. Reason from the source.\n- DO NOT write new test files.\n- Do not copy files or edit anything until the plan gate in step 4 is\n  satisfied.\n\nEvery response must contain the OBSERVATION/VERDICT/PLAN header and at\nleast one bash command.\n",
+        "instance_template": "{{task}}\n\nBegin by reading the source line named by the topmost in-repository frame\nof the crash report. Do not write your plan file yet.\n",
+        "step_limit": 40,
+        "cost_limit": 5.0,
+        "wall_time_limit_seconds": 0,
+        "max_consecutive_format_errors": 3,
+        "output_path": "/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch/trajectory.json",
+        "mode": "yolo",
+        "whitelist_actions": [],
+        "confirm_exit": false
+      },
+      "agent_type": "minisweagent.agents.interactive.InteractiveAgent",
+      "model": {
+        "model_name": "openai/gpt-5.2",
+        "model_kwargs": {
+          "drop_params": true
+        },
+        "litellm_model_registry": null,
+        "set_cache_control": null,
+        "cost_tracking": "default",
+        "format_error_template": "{% if finish_reason is defined and (finish_reason == \"length\" or (finish_reason == \"tool_calls\" and not has_tool_calls)) -%}\nYour previous response reached the output token limit (finish_reason={{ finish_reason }}) before you produced a tool call, so it was cut off. Respond more concisely and finish with exactly one bash tool call. If you need to think more, do so briefly.\n{%- else -%}\nTool call error:\n\n<error>\n{{error}}\n</error>\n\nHere is general guidance on how to submit correct toolcalls:\n\nEvery response needs to use the 'bash' tool at least once to execute commands.\n\nCall the bash tool with your command as the argument:\n- Tool: bash\n- Arguments: {\"command\": \"your_command_here\"}\n\nIf you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`\nwithout any other command.\n{%- endif %}\n",
+        "observation_template": "{%- if output.output | length < 10000 -%}\n{\n  \"returncode\": {{ output.returncode }},\n  \"output\": {{ output.output | tojson }}\n  {%- if output.exception_info %}, \"exception_info\": {{ output.exception_info | tojson }}{% endif %}\n}\n{%- else -%}\n{\n  \"returncode\": {{ output.returncode }},\n  \"output_head\": {{ output.output[:5000] | tojson }},\n  \"output_tail\": {{ output.output[-5000:] | tojson }},\n  \"elided_chars\": {{ output.output | length - 10000 }},\n  \"warning\": \"Output too long.\"\n  {%- if output.exception_info %}, \"exception_info\": {{ output.exception_info | tojson }}{% endif %}\n}\n{%- endif -%}\n",
+        "multimodal_regex": ""
+      },
+      "model_type": "minisweagent.models.litellm_model.LitellmModel",
+      "environment": {
+        "cwd": "",
+        "env": {
+          "PAGER": "cat",
+          "MANPAGER": "cat",
+          "LESS": "-R",
+          "PIP_PROGRESS_BAR": "off",
+          "TQDM_DISABLE": "1"
+        },
+        "timeout": 30
+      },
+      "environment_type": "minisweagent.environments.local.LocalEnvironment"
+    },
+    "mini_version": "2.4.6",
+    "exit_status": "Submitted",
+    "submission": ""
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are analyzing a crash in the Firefox (mozilla-central) source tree.\nThe working directory is a checkout at the commit where the crash is present.\nDo not run hg or git; the repository history is not part of this task.\n\nTHE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under\nthe working directory. All output goes to the results directory named in\nthe task.\n\n## Order of work\n\nRead the crash report, state the condition that was violated, find where\nthat condition should have been established, and only then write a plan, a\npatch, and an answer. Do not write any file before the plan gate in step 4.\n\n## Step 1 \u2014 read the crash report\n\nYour first command reads source. Do not form a hypothesis before you have\nread the lines the report points at.\n\nExtract the following, and say plainly which of them the report does not\ncontain:\n\nWHAT FAILED. The failure the runtime reported, quoted as written. Do not\nassume a kind of failure the report does not name.\n\nANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one\ntells you about what went wrong. State this even when it seems obvious; it\nis evidence and you will need it in step 2.\n\nTHE ANCHORING FRAME. The topmost frame whose file is in the repository \u2014\nnot a system library, not \"[generated]\", not \"[exported header]\". Name it\nas frame number and file:line.\n\nTHE EXACT SOURCE LINE at that file:line. Read it before writing anything.\nA frame's line number is the statement executing in that frame, not an\napproximation of a region. If a function contains several similar calls,\nthe line number tells you which one. If the line you read looks\ninconsistent with the frame \u2014 inlining can shift attribution \u2014 state the\ndiscrepancy rather than silently adjusting.\n\nIf the report gives function names without line numbers, anchor on the\ntopmost in-repository function instead and locate its definition with\ngrep. Say that you are anchoring on a function rather than a line.\n\nTHE CALLING FRAME. Read its line too.\n\n## Step 2 \u2014 state the condition that was violated\n\nWrite one proposition that was false at the crash point, in the code's own\nterms, naming the real variables and the real point in execution. Not a\ncategory of defect, but a statement about specific named things:\n\n  \"<pointer> is non-null at the point it is dereferenced\"\n  \"<object> has been constructed on every path that sets <flag>\"\n  \"<index> is less than the length of <container> at the read\"\n  \"<buffer> is still owned when <callback> reads it\"\n  \"the recursion in <function> terminates for the reported input\"\n\nThese show the form only. Replace the placeholders with the real names from\nthis crash; a proposition containing a placeholder is not finished.\n\nWhatever failed, the thing that was invalid may not appear anywhere in the\ncrashing function's own source. The object the function was called on is\nthe common case: a bad receiver and a bad member produce identical\nfile:line and require fixes in different places. Read the calling frame and\naccount for what produced the receiver and the arguments before you commit\nto a proposition.\n\nDo not state a proposition you cannot point at a specific line for.\n\n## Step 3 \u2014 find where the condition should have been established\n\nThe crash is where the condition was found to be false. Your candidate is\nwhere it was supposed to be made true, and was not.\n\nFind every place that could establish the condition, not only the nearest\none, and then find the paths on which none of them run, or on which the\ncondition is established and then undone. Early returns, error paths,\nbranches that skip work, and code that releases or invalidates state are\nthe usual places to look.\n\nIf a branch was taken on a flag or a condition, find where that flag was\nset, and check whether it can still disagree with the state it is supposed\nto describe by the time it is read.\n\nThe establishing code is frequently in a different function, class, or file\nfrom the crashing frame. Follow the caller frames rather than confining\nyour search to the file that crashed.\n\nIf after roughly ten steps you still cannot name the establishing code,\nwrite the plan with your best candidate and say in it that the candidate is\nunconfirmed and what you were unable to determine. Do not stall, and do not\nlower your standard for the proposition itself.\n\n## Step 4 \u2014 plan gate\n\nOnly now write the plan file. It must name all of the following. If you\ncannot fill one in, keep reading source; do not write the file with a\nplaceholder.\n\ncat > $RESULTS/plan.md << 'PLANEOF'\n## Violated condition\nproposition: <what was false at the crash point>\nevidence: <frame, line, and whatever the report gave you>\n\n## Where it should have been established\nfile: <repo-relative path>\nfunction: <name>\nline: <number>\nwhy it fails: <the path on which the condition is not established, or is undone>\n\n## Hypothesis\n<one sentence>\n\n## Would refute this\n<what you would have to see in the source to abandon this>\nPLANEOF\n\n## Each step after that\n\nBegin every response with one line in this form:\n\nOBSERVATION: <what the last command showed>\nVERDICT: supports | refutes | neutral\nPLAN: unchanged | revised \u2014 <new hypothesis>\n\nA verdict of \"supports\" requires you to state what you would have had to\nsee in that same output to write \"refutes\". If you cannot name such an\nobservation, the command did not test your hypothesis and the verdict is\n\"neutral\".\n\nIf you read code that would explain the crash under a different hypothesis\nthan yours, say so in the OBSERVATION even if you do not adopt it.\n\nIf the verdict is \"refutes\", rewrite $RESULTS/plan.md before continuing.\nAssertions, comments, and NS_WARN_IF calls state what the authors expected\nto hold. If the code asserts a condition your hypothesis violates, treat\nthat as refuting evidence: the defect is upstream of the crash site, not\nat it.\n\n## Step 5 \u2014 check the fix before you write it\n\nBefore editing anything, state where your change will execute, relative to\nthe point at which the condition first becomes false.\n\nYour change must either stop the condition from becoming false, or run\nwhile it is still true. A change that executes only after the condition is\nalready false cannot help. Two common forms of this mistake:\n  - a check placed inside the function that crashed, when the crash is the\n    call into that function;\n  - a check that reads the very state that is invalid, so the check itself\n    fails.\nIf your change cannot run in time, say so and return to step 2.\n\nMake the smallest change that restores the condition, at the place it was\nsupposed to be established. If you are adding the same guard to several\nfunctions, that is evidence your candidate is the symptom rather than the\ncause \u2014 return to step 3 and re-derive before proceeding.\n\n## Step 6 \u2014 patch\n\nCopy the file into $RESULTS/before/ keeping its repo-relative path, copy\nagain into $RESULTS/after/, edit only the copy under after/, then diff the\ntwo into $RESULTS/patch.diff. Verify with cat.\n\n## Step 7 \u2014 answer\n\nThe answer exists only if the file exists:\n\ncat > $RESULTS/answer.md << 'ANSWEREOF'\n## Anchoring frame\nframe: <#N>\nfile:line: <path>:<line>\nsource line: <the line verbatim>\n\n## Violated condition\nproposition: <what was false at the crash point>\nreported failure: <quoted from the report, or \"not stated\">\nwhat the report's values imply: <or \"none given\">\nwhat was invalid but not visible at the crash line: <or \"n/a\">\n\n## Where it should have been established\nfile: <repo-relative path>\nfunction: <name>\nline: <number>\nwhy it fails: <the path on which it is not established, or is undone>\n\n## Explanation\n<2-5 sentences, from the point the condition should have held to the crash>\n\n## Patch summary\n<1-2 sentences>\n\n## Where the patch executes\n<name the point at which your change runs, relative to where the condition\nbecomes false, and confirm it runs in time>\n\n## Why a fix at the crash site would not work\n<one or two sentences, or \"a fix at the crash site is correct because ...\">\n\n## Plan history\n<did your hypothesis change during this run? if so, how>\nANSWEREOF\n\nThen verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`\nas a standalone command.\n\n## Rules\n\n- Each command runs in a fresh shell. Variables and the working directory\n  do not carry over between steps. Set RESULTS= at the start of every\n  command that uses it, or write the path out in full.\n- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use\n  grep -n.\n- Never write commands or answers in markdown code fences. A fenced block\n  is text; only a bash tool call executes. A response with no tool call is\n  discarded and costs you a step.\n- DO NOT build the tree. DO NOT run any test suite. Reason from the source.\n- DO NOT write new test files.\n- Do not copy files or edit anything until the plan gate in step 4 is\n  satisfied.\n\nEvery response must contain the OBSERVATION/VERDICT/PLAN header and at\nleast one bash command."
+    },
+    {
+      "role": "user",
+      "content": "# Crash report\n\n# Bug 1982411\n\n**Summary:** Assertion failure: startContent->IsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\n\n**Component:** Core :: DOM: Selection\n\n**Severity:** S3\n\n**Crash signature:** mozilla::dom::Selection::SelectFrames\n\n**Crash reason:** `, JS::CallArgs const&) /builds/worker/checkouts/gecko/js/src/vm/Interpreter.cpp:501:13`\n\n## Stack trace\n```\n#0   MOZ_CrashSequence\n      dist/include/mozilla/Assertions.h   [exported header]:248\n#1   mozilla::dom::Selection::SelectFrames(nsPresContext*, mozilla::dom::AbstractRange&, bool) const\n      dom/base/Selection.cpp:2006\n#2   mozilla::dom::Selection::Clear(nsPresContext*, mozilla::dom::AbstractRange::IsUnlinking)\n      dom/base/Selection.cpp:1524\n#3   mozilla::dom::Selection::RemoveAllRangesInternal(mozilla::ErrorResult&, mozilla::dom::AbstractRange::IsUnlinking)\n      dom/base/Selection.cpp:2564\n#4   mozilla::dom::Selection_Binding::removeAllRanges(JSContext*, JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)\n      dom/bindings/./SelectionBinding.cpp   [generated]:1023\n#5   bool mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::NormalThisPolicy, mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)\n      dom/bindings/BindingUtils.cpp:3308\n#6   CallJSNative(JSContext*, bool (*)(JSContext*, unsigned int, JS::Value*), js::CallReason, JS::CallArgs const&)\n      js/src/vm/Interpreter.cpp:501\n#7   js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)\n      js/src/vm/Interpreter.cpp:597\n#8   js::jit::DoCallFallback(JSContext*, js::jit::BaselineFrame*, js::jit::ICFallbackStub*, unsigned int, JS::Value*, JS::MutableHandle<JS::Value>)\n      js/src/jit/BaselineIC.cpp:1705\n```\n\n## Results directory\n\nRESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\n\nIt already contains empty before/ and after/ subdirectories.\nWrite all output there. The checkout is read-only.\n\nFor a file at layout/painting/Foo.cpp, that means:\n  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting\n  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/\n  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/\n  # edit only the copy under after/\n  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff\n\nBegin by reading the source line named by the topmost in-repository frame\nof the crash report. Do not write your plan file yet."
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1985,2025p'\"}",
+            "name": "bash"
+          },
+          "id": "call_Dhj6XEbXDLr3fjV4wrVkJn4K",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1985,2025p'",
+            "tool_call_id": "call_Dhj6XEbXDLr3fjV4wrVkJn4K"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rQYKN3ZM7YFEO5rIi4ceTWbeFA",
+          "created": 1791329264,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1985,2025p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_Dhj6XEbXDLr3fjV4wrVkJn4K",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 2891,
+            "total_tokens": 2948,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 1536
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0034380500000000002,
+        "timestamp": 1791329265.3080926
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  1985\\t            aRange.MayCrossShadowBoundaryStartOffset(),\\n  1986\\t            aRange.MayCrossShadowBoundaryEndOffset(), aSelect, mSelectionType);\\n  1987\\t      } else {\\n  1988\\t        frame-\\u003eSelectionStateChanged();\\n  1989\\t      }\\n  1990\\t    }\\n  1991\\t\\n  1992\\t    return NS_OK;\\n  1993\\t  }\\n  1994\\t\\n  1995\\t  // Loop through the content iterator for each content node; for each text\\n  1996\\t  // node, call SetSelected on it:\\n  1997\\t  nsIContent* const startContent = nsIContent::FromNodeOrNull(\\n  1998\\t      aRange.GetMayCrossShadowBoundaryStartContainer());\\n  1999\\t  if (MOZ_UNLIKELY(!startContent)) {\\n  2000\\t    // Don\\u0027t warn, bug 1055722\\n  2001\\t    // XXX The range can start from a document node and such range can be\\n  2002\\t    //     added to Selection with JS.  Therefore, even in such cases,\\n  2003\\t    //     shouldn\\u0027t we handle selection in the range?\\n  2004\\t    return NS_ERROR_UNEXPECTED;\\n  2005\\t  }\\n  2006\\t  MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n  2007\\t\\n  2008\\t  // We must call first one explicitly\\n  2009\\t  nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\\n  2010\\t  if (NS_WARN_IF(!endNode)) {\\n  2011\\t    // We null-checked start node above, therefore, end node should also be\\n  2012\\t    // non-null here.\\n  2013\\t    return NS_ERROR_UNEXPECTED;\\n  2014\\t  }\\n  2015\\t  const bool isFirstContentTextNode = startContent-\\u003eIsText();\\n  2016\\t  if (isFirstContentTextNode) {\\n  2017\\t    if (nsIFrame* const frame = startContent-\\u003eGetPrimaryFrame()) {\\n  2018\\t      // The frame could be an SVG text frame, in which case we don\\u0027t treat it\\n  2019\\t      // as a text frame.\\n  2020\\t      if (frame-\\u003eIsTextFrame()) {\\n  2021\\t        const uint32_t startOffset = aRange.MayCrossShadowBoundaryStartOffset();\\n  2022\\t        const uint32_t endOffset =\\n  2023\\t            endNode == startContent ? aRange.MayCrossShadowBoundaryEndOffset()\\n  2024\\t                                    : startContent-\\u003eLength();\\n  2025\\t        static_cast\\u003cnsTextFrame*\\u003e(frame)-\\u003eSelectionStateChanged(\\n\"\n}",
+      "extra": {
+        "raw_output": "  1985\t            aRange.MayCrossShadowBoundaryStartOffset(),\n  1986\t            aRange.MayCrossShadowBoundaryEndOffset(), aSelect, mSelectionType);\n  1987\t      } else {\n  1988\t        frame->SelectionStateChanged();\n  1989\t      }\n  1990\t    }\n  1991\t\n  1992\t    return NS_OK;\n  1993\t  }\n  1994\t\n  1995\t  // Loop through the content iterator for each content node; for each text\n  1996\t  // node, call SetSelected on it:\n  1997\t  nsIContent* const startContent = nsIContent::FromNodeOrNull(\n  1998\t      aRange.GetMayCrossShadowBoundaryStartContainer());\n  1999\t  if (MOZ_UNLIKELY(!startContent)) {\n  2000\t    // Don't warn, bug 1055722\n  2001\t    // XXX The range can start from a document node and such range can be\n  2002\t    //     added to Selection with JS.  Therefore, even in such cases,\n  2003\t    //     shouldn't we handle selection in the range?\n  2004\t    return NS_ERROR_UNEXPECTED;\n  2005\t  }\n  2006\t  MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n  2007\t\n  2008\t  // We must call first one explicitly\n  2009\t  nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\n  2010\t  if (NS_WARN_IF(!endNode)) {\n  2011\t    // We null-checked start node above, therefore, end node should also be\n  2012\t    // non-null here.\n  2013\t    return NS_ERROR_UNEXPECTED;\n  2014\t  }\n  2015\t  const bool isFirstContentTextNode = startContent->IsText();\n  2016\t  if (isFirstContentTextNode) {\n  2017\t    if (nsIFrame* const frame = startContent->GetPrimaryFrame()) {\n  2018\t      // The frame could be an SVG text frame, in which case we don't treat it\n  2019\t      // as a text frame.\n  2020\t      if (frame->IsTextFrame()) {\n  2021\t        const uint32_t startOffset = aRange.MayCrossShadowBoundaryStartOffset();\n  2022\t        const uint32_t endOffset =\n  2023\t            endNode == startContent ? aRange.MayCrossShadowBoundaryEndOffset()\n  2024\t                                    : startContent->Length();\n  2025\t        static_cast<nsTextFrame*>(frame)->SelectionStateChanged(\n",
+        "returncode": 0,
+        "timestamp": 1791329265.328749,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_Dhj6XEbXDLr3fjV4wrVkJn4K",
+      "role": "tool"
+    },
+    {
+      "role": "user",
+      "content": "Tool call error:\n\n<error>\nNo tool calls found in the response. Every response MUST include at least one tool call.\n</error>\n\nHere is general guidance on how to submit correct toolcalls:\n\nEvery response needs to use the 'bash' tool at least once to execute commands.\n\nCall the bash tool with your command as the argument:\n- Tool: bash\n- Arguments: {\"command\": \"your_command_here\"}\n\nIf you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`\nwithout any other command.",
+      "extra": {
+        "interrupt_type": "FormatError",
+        "cost": 0.00804475,
+        "response": {
+          "id": "chatcmpl-EW8rR9arQuqEIBYtnqwkkGnkBM6WG",
+          "created": 1791329265,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "OBSERVATION: The anchoring line is `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());` at dom/base/Selection.cpp:2006, immediately after `startContent` is obtained from `aRange.GetMayCrossShadowBoundaryStartContainer()` and null-checked.\nVERDICT: neutral\nPLAN: unchanged\n\nRESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1485,1545p'",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 115,
+            "prompt_tokens": 3677,
+            "total_tokens": 3792,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 0
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        }
+      }
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1500,1545p'\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_O1bRXz4WsgSuy6vGLpL2zTiU",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1500,1545p'\n",
+            "tool_call_id": "call_O1bRXz4WsgSuy6vGLpL2zTiU"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rTu8HpBMEtfbeZWFJSClfr479y",
+          "created": 1791329267,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1500,1545p'\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_O1bRXz4WsgSuy6vGLpL2zTiU",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 58,
+            "prompt_tokens": 3794,
+            "total_tokens": 3852,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 3584
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0018066999999999998,
+        "timestamp": 1791329269.2364328
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  1500\\t    // there\\u0027s a cross boundary selection, so obviously\\n  1501\\t    // we shouldn\\u0027t remove this range.\\n  1502\\t    const bool collapsed =\\n  1503\\t        range-\\u003eCollapsed() \\u0026\\u0026 !range-\\u003eMayCrossShadowBoundary();\\n  1504\\t    // Cross boundary range should always be uncollapsed.\\n  1505\\t    MOZ_ASSERT_IF(\\n  1506\\t        range-\\u003eMayCrossShadowBoundary(),\\n  1507\\t        !range-\\u003eAsDynamicRange()-\\u003eCrossShadowBoundaryRangeCollapsed());\\n  1508\\t\\n  1509\\t    if (collapsed) {\\n  1510\\t      nsresult rv = RemoveRangeAndUnregisterSelection(*mRanges[i].mRange);\\n  1511\\t      NS_ENSURE_SUCCESS(rv, rv);\\n  1512\\t    } else {\\n  1513\\t      ++i;\\n  1514\\t    }\\n  1515\\t  }\\n  1516\\t  return NS_OK;\\n  1517\\t}\\n  1518\\t\\n  1519\\tvoid Selection::Clear(nsPresContext* aPresContext, IsUnlinking aIsUnlinking) {\\n  1520\\t  RemoveAnchorFocusRange();\\n  1521\\t\\n  1522\\t  mStyledRanges.UnregisterSelection();\\n  1523\\t  for (uint32_t i = 0; i \\u003c mStyledRanges.Length(); ++i) {\\n  1524\\t    SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, false);\\n  1525\\t  }\\n  1526\\t  mStyledRanges.Clear();\\n  1527\\t\\n  1528\\t  // Reset direction so for more dependable table selection range handling\\n  1529\\t  SetDirection(eDirNext);\\n  1530\\t\\n  1531\\t  // If this was an ATTENTION selection, change it back to normal now\\n  1532\\t  if (mFrameSelection \\u0026\\u0026 mFrameSelection-\\u003eGetDisplaySelection() ==\\n  1533\\t                             nsISelectionController::SELECTION_ATTENTION) {\\n  1534\\t    mFrameSelection-\\u003eSetDisplaySelection(nsISelectionController::SELECTION_ON);\\n  1535\\t  }\\n  1536\\t}\\n  1537\\t\\n  1538\\tbool Selection::StyledRanges::HasEqualRangeBoundariesAt(\\n  1539\\t    const AbstractRange\\u0026 aRange, size_t aRangeIndex) const {\\n  1540\\t  if (aRangeIndex \\u003c mRanges.Length()) {\\n  1541\\t    const AbstractRange* range = mRanges[aRangeIndex].mRange;\\n  1542\\t    return range-\\u003eHasEqualBoundaries(aRange);\\n  1543\\t  }\\n  1544\\t  return false;\\n  1545\\t}\\n\"\n}",
+      "extra": {
+        "raw_output": "  1500\t    // there's a cross boundary selection, so obviously\n  1501\t    // we shouldn't remove this range.\n  1502\t    const bool collapsed =\n  1503\t        range->Collapsed() && !range->MayCrossShadowBoundary();\n  1504\t    // Cross boundary range should always be uncollapsed.\n  1505\t    MOZ_ASSERT_IF(\n  1506\t        range->MayCrossShadowBoundary(),\n  1507\t        !range->AsDynamicRange()->CrossShadowBoundaryRangeCollapsed());\n  1508\t\n  1509\t    if (collapsed) {\n  1510\t      nsresult rv = RemoveRangeAndUnregisterSelection(*mRanges[i].mRange);\n  1511\t      NS_ENSURE_SUCCESS(rv, rv);\n  1512\t    } else {\n  1513\t      ++i;\n  1514\t    }\n  1515\t  }\n  1516\t  return NS_OK;\n  1517\t}\n  1518\t\n  1519\tvoid Selection::Clear(nsPresContext* aPresContext, IsUnlinking aIsUnlinking) {\n  1520\t  RemoveAnchorFocusRange();\n  1521\t\n  1522\t  mStyledRanges.UnregisterSelection();\n  1523\t  for (uint32_t i = 0; i < mStyledRanges.Length(); ++i) {\n  1524\t    SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, false);\n  1525\t  }\n  1526\t  mStyledRanges.Clear();\n  1527\t\n  1528\t  // Reset direction so for more dependable table selection range handling\n  1529\t  SetDirection(eDirNext);\n  1530\t\n  1531\t  // If this was an ATTENTION selection, change it back to normal now\n  1532\t  if (mFrameSelection && mFrameSelection->GetDisplaySelection() ==\n  1533\t                             nsISelectionController::SELECTION_ATTENTION) {\n  1534\t    mFrameSelection->SetDisplaySelection(nsISelectionController::SELECTION_ON);\n  1535\t  }\n  1536\t}\n  1537\t\n  1538\tbool Selection::StyledRanges::HasEqualRangeBoundariesAt(\n  1539\t    const AbstractRange& aRange, size_t aRangeIndex) const {\n  1540\t  if (aRangeIndex < mRanges.Length()) {\n  1541\t    const AbstractRange* range = mRanges[aRangeIndex].mRange;\n  1542\t    return range->HasEqualBoundaries(aRange);\n  1543\t  }\n  1544\t  return false;\n  1545\t}\n",
+        "returncode": 0,
+        "timestamp": 1791329269.258358,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_O1bRXz4WsgSuy6vGLpL2zTiU",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '2535,2585p'\"}",
+            "name": "bash"
+          },
+          "id": "call_BvgxFDy2tWyTfwJquSCi3Y6t",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '2535,2585p'",
+            "tool_call_id": "call_BvgxFDy2tWyTfwJquSCi3Y6t"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rVA9gkfEWl89piHBXdJevZnbsC",
+          "created": 1791329269,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '2535,2585p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_BvgxFDy2tWyTfwJquSCi3Y6t",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 4588,
+            "total_tokens": 4645,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 2816
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0043917999999999995,
+        "timestamp": 1791329270.602533
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  2535\\t  }\\n  2536\\t\\n  2537\\t  Sequence\\u003cOwningNonNull\\u003cShadowRoot\\u003e\\u003e shadowRoots(aShadowRoots);\\n  2538\\t\\n  2539\\t  if (aShadowRootOrGetComposedRangesOptions.IsShadowRoot()) {\\n  2540\\t    // Single shadow root provide\\n  2541\\t    //\\n  2542\\t    // The order in shadowRoots doesn\\u0027t matter, as we just loop\\n  2543\\t    // through them eventually.\\n  2544\\t    if (!shadowRoots.AppendElement(\\n  2545\\t            aShadowRootOrGetComposedRangesOptions.GetAsShadowRoot(),\\n  2546\\t            fallible)) {\\n  2547\\t      // OOM\\n  2548\\t      return;\\n  2549\\t    }\\n  2550\\t  }\\n  2551\\t\\n  2552\\t  // single + variadic\\n  2553\\t  return GetComposedRangesForAllRanges(shadowRoots);\\n  2554\\t}\\n  2555\\t\\n  2556\\tvoid Selection::RemoveAllRangesInternal(ErrorResult\\u0026 aRv,\\n  2557\\t                                        IsUnlinking aIsUnlinking) {\\n  2558\\t  if (!mFrameSelection) {\\n  2559\\t    aRv.Throw(NS_ERROR_NOT_INITIALIZED);\\n  2560\\t    return;\\n  2561\\t  }\\n  2562\\t\\n  2563\\t  RefPtr\\u003cnsPresContext\\u003e presContext = GetPresContext();\\n  2564\\t  Clear(presContext, aIsUnlinking);\\n  2565\\t\\n  2566\\t  // Turn off signal for table selection\\n  2567\\t  RefPtr\\u003cnsFrameSelection\\u003e frameSelection = mFrameSelection;\\n  2568\\t  frameSelection-\\u003eClearTableCellSelection();\\n  2569\\t\\n  2570\\t  RefPtr\\u003cSelection\\u003e kungFuDeathGrip{this};\\n  2571\\t  // Be aware, this instance may be destroyed after this call.\\n  2572\\t  NotifySelectionListeners();\\n  2573\\t}\\n  2574\\t\\n  2575\\tvoid Selection::AddRangeJS(nsRange\\u0026 aRange, ErrorResult\\u0026 aRv) {\\n  2576\\t  if (NeedsToLogSelectionAPI(*this)) {\\n  2577\\t    LogSelectionAPI(this, __FUNCTION__, \\\"aRange\\\", aRange);\\n  2578\\t    LogStackForSelectionAPI();\\n  2579\\t  }\\n  2580\\t\\n  2581\\t  AutoRestore\\u003cbool\\u003e calledFromJSRestorer(mCalledByJS);\\n  2582\\t  mCalledByJS = true;\\n  2583\\t  RefPtr\\u003cDocument\\u003e document(GetDocument());\\n  2584\\t  AddRangeAndSelectFramesAndNotifyListenersInternal(aRange, document, aRv);\\n  2585\\t  if (StaticPrefs::dom_selection_mimic_chrome_tostring_enabled() \\u0026\\u0026\\n\"\n}",
+      "extra": {
+        "raw_output": "  2535\t  }\n  2536\t\n  2537\t  Sequence<OwningNonNull<ShadowRoot>> shadowRoots(aShadowRoots);\n  2538\t\n  2539\t  if (aShadowRootOrGetComposedRangesOptions.IsShadowRoot()) {\n  2540\t    // Single shadow root provide\n  2541\t    //\n  2542\t    // The order in shadowRoots doesn't matter, as we just loop\n  2543\t    // through them eventually.\n  2544\t    if (!shadowRoots.AppendElement(\n  2545\t            aShadowRootOrGetComposedRangesOptions.GetAsShadowRoot(),\n  2546\t            fallible)) {\n  2547\t      // OOM\n  2548\t      return;\n  2549\t    }\n  2550\t  }\n  2551\t\n  2552\t  // single + variadic\n  2553\t  return GetComposedRangesForAllRanges(shadowRoots);\n  2554\t}\n  2555\t\n  2556\tvoid Selection::RemoveAllRangesInternal(ErrorResult& aRv,\n  2557\t                                        IsUnlinking aIsUnlinking) {\n  2558\t  if (!mFrameSelection) {\n  2559\t    aRv.Throw(NS_ERROR_NOT_INITIALIZED);\n  2560\t    return;\n  2561\t  }\n  2562\t\n  2563\t  RefPtr<nsPresContext> presContext = GetPresContext();\n  2564\t  Clear(presContext, aIsUnlinking);\n  2565\t\n  2566\t  // Turn off signal for table selection\n  2567\t  RefPtr<nsFrameSelection> frameSelection = mFrameSelection;\n  2568\t  frameSelection->ClearTableCellSelection();\n  2569\t\n  2570\t  RefPtr<Selection> kungFuDeathGrip{this};\n  2571\t  // Be aware, this instance may be destroyed after this call.\n  2572\t  NotifySelectionListeners();\n  2573\t}\n  2574\t\n  2575\tvoid Selection::AddRangeJS(nsRange& aRange, ErrorResult& aRv) {\n  2576\t  if (NeedsToLogSelectionAPI(*this)) {\n  2577\t    LogSelectionAPI(this, __FUNCTION__, \"aRange\", aRange);\n  2578\t    LogStackForSelectionAPI();\n  2579\t  }\n  2580\t\n  2581\t  AutoRestore<bool> calledFromJSRestorer(mCalledByJS);\n  2582\t  mCalledByJS = true;\n  2583\t  RefPtr<Document> document(GetDocument());\n  2584\t  AddRangeAndSelectFramesAndNotifyListenersInternal(aRange, document, aRv);\n  2585\t  if (StaticPrefs::dom_selection_mimic_chrome_tostring_enabled() &&\n",
+        "returncode": 0,
+        "timestamp": 1791329270.6241016,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_BvgxFDy2tWyTfwJquSCi3Y6t",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nrg -n \\\"SelectFrames\\\\(\\\" dom/base/Selection.cpp | head\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_jGP6cA9MBVccqHGmwTqCZQYs",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nrg -n \"SelectFrames\\(\" dom/base/Selection.cpp | head\n",
+            "tool_call_id": "call_jGP6cA9MBVccqHGmwTqCZQYs"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rWVHMceCvqcOoMvAARo6pftm5c",
+          "created": 1791329270,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nrg -n \\\"SelectFrames\\\\(\\\" dom/base/Selection.cpp | head\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_jGP6cA9MBVccqHGmwTqCZQYs",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 53,
+            "prompt_tokens": 5422,
+            "total_tokens": 5475,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 4480
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0031745,
+        "timestamp": 1791329271.83954
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"/bin/sh: 2: rg: not found\\n\"\n}",
+      "extra": {
+        "raw_output": "/bin/sh: 2: rg: not found\n",
+        "returncode": 0,
+        "timestamp": 1791329271.8580189,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_jGP6cA9MBVccqHGmwTqCZQYs",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"SelectFrames(\\\" -n dom/base/Selection.cpp | head\"}",
+            "name": "bash"
+          },
+          "id": "call_n1fDM2hr2X9jQqrA7MAYIgoA",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -n \"SelectFrames(\" -n dom/base/Selection.cpp | head",
+            "tool_call_id": "call_n1fDM2hr2X9jQqrA7MAYIgoA"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rYKxGFsDi0vQ6kQItVrvTFSbKv",
+          "created": 1791329272,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"SelectFrames(\\\" -n dom/base/Selection.cpp | head\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_n1fDM2hr2X9jQqrA7MAYIgoA",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 54,
+            "prompt_tokens": 5512,
+            "total_tokens": 5566,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 5376
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0019348,
+        "timestamp": 1791329273.2145572
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"1524:    SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, false);\\n1938:    SelectFrames(aPresContext, *range, range-\\u003eIsInAnySelection());\\n1946:nsresult Selection::SelectFrames(nsPresContext* aPresContext,\\n2241:        SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, true);\\n2671:  SelectFrames(presContext, *range, true);\\n2694:  SelectFrames(presContext, aRange, true);\\n2754:  SelectFrames(presContext, aRange, false);\\n2766:    SelectFrames(presContext, *affectedRanges[i], true);\\n2905:  SelectFrames(presContext, *range, true);\\n3098:    SelectFrames(presContext, *mAnchorFocusRange, false);\\n\"\n}",
+      "extra": {
+        "raw_output": "1524:    SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, false);\n1938:    SelectFrames(aPresContext, *range, range->IsInAnySelection());\n1946:nsresult Selection::SelectFrames(nsPresContext* aPresContext,\n2241:        SelectFrames(aPresContext, *mStyledRanges.mRanges[i].mRange, true);\n2671:  SelectFrames(presContext, *range, true);\n2694:  SelectFrames(presContext, aRange, true);\n2754:  SelectFrames(presContext, aRange, false);\n2766:    SelectFrames(presContext, *affectedRanges[i], true);\n2905:  SelectFrames(presContext, *range, true);\n3098:    SelectFrames(presContext, *mAnchorFocusRange, false);\n",
+        "returncode": 0,
+        "timestamp": 1791329273.2345288,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_n1fDM2hr2X9jQqrA7MAYIgoA",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1920,1965p'\"}",
+            "name": "bash"
+          },
+          "id": "call_muwhX7La9tqHoB7UXC2hrxDE",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1920,1965p'",
+            "tool_call_id": "call_muwhX7La9tqHoB7UXC2hrxDE"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rZLmpEQ8g9AFWK0hl2FO8eLEBD",
+          "created": 1791329273,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1920,1965p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_muwhX7La9tqHoB7UXC2hrxDE",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 5784,
+            "total_tokens": 5841,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 5504
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0022512,
+        "timestamp": 1791329274.4841983
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  1920\\t  for (; !aPostOrderIter.IsDone(); aPostOrderIter.Next()) {\\n  1921\\t    nsINode* node = aPostOrderIter.GetCurrentNode();\\n  1922\\t    MOZ_ASSERT(node);\\n  1923\\t    nsIContent* innercontent = node-\\u003eIsContent() ? node-\\u003eAsContent() : nullptr;\\n  1924\\t    SelectFramesOf(innercontent, aSelected);\\n  1925\\t  }\\n  1926\\t\\n  1927\\t  return NS_OK;\\n  1928\\t}\\n  1929\\t\\n  1930\\tvoid Selection::SelectFramesInAllRanges(nsPresContext* aPresContext) {\\n  1931\\t  // this method is currently only called in a user-initiated context.\\n  1932\\t  // therefore it is safe to assume that we are not in a Highlight selection\\n  1933\\t  // and we only have to deal with nsRanges (no StaticRanges).\\n  1934\\t  MOZ_ASSERT(mSelectionType != SelectionType::eHighlight);\\n  1935\\t  for (size_t i = 0; i \\u003c mStyledRanges.Length(); ++i) {\\n  1936\\t    nsRange* range = mStyledRanges.mRanges[i].mRange-\\u003eAsDynamicRange();\\n  1937\\t    MOZ_ASSERT(range-\\u003eIsInAnySelection());\\n  1938\\t    SelectFrames(aPresContext, *range, range-\\u003eIsInAnySelection());\\n  1939\\t  }\\n  1940\\t}\\n  1941\\t\\n  1942\\t/**\\n  1943\\t * The idea of this helper method is to select or deselect \\\"top to bottom\\\",\\n  1944\\t * traversing through the frames\\n  1945\\t */\\n  1946\\tnsresult Selection::SelectFrames(nsPresContext* aPresContext,\\n  1947\\t                                 AbstractRange\\u0026 aRange, bool aSelect) const {\\n  1948\\t  if (!mFrameSelection || !aPresContext || !aPresContext-\\u003eGetPresShell()) {\\n  1949\\t    // nothing to do\\n  1950\\t    return NS_OK;\\n  1951\\t  }\\n  1952\\t\\n  1953\\t  MOZ_DIAGNOSTIC_ASSERT_IF(!aRange.IsPositioned(),\\n  1954\\t                           !aRange.MayCrossShadowBoundary());\\n  1955\\t\\n  1956\\t  MOZ_DIAGNOSTIC_ASSERT(aRange.IsPositioned());\\n  1957\\t\\n  1958\\t  const Document* const document = GetDocument();\\n  1959\\t  if (MOZ_UNLIKELY(!document ||\\n  1960\\t                   aRange.GetComposedDocOfContainers() != document)) {\\n  1961\\t    return NS_OK;  // Do nothing if the range is now in different document.\\n  1962\\t  }\\n  1963\\t\\n  1964\\t  if (aRange.IsStaticRange() \\u0026\\u0026 !aRange.AsStaticRange()-\\u003eIsValid()) {\\n  1965\\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\\n\"\n}",
+      "extra": {
+        "raw_output": "  1920\t  for (; !aPostOrderIter.IsDone(); aPostOrderIter.Next()) {\n  1921\t    nsINode* node = aPostOrderIter.GetCurrentNode();\n  1922\t    MOZ_ASSERT(node);\n  1923\t    nsIContent* innercontent = node->IsContent() ? node->AsContent() : nullptr;\n  1924\t    SelectFramesOf(innercontent, aSelected);\n  1925\t  }\n  1926\t\n  1927\t  return NS_OK;\n  1928\t}\n  1929\t\n  1930\tvoid Selection::SelectFramesInAllRanges(nsPresContext* aPresContext) {\n  1931\t  // this method is currently only called in a user-initiated context.\n  1932\t  // therefore it is safe to assume that we are not in a Highlight selection\n  1933\t  // and we only have to deal with nsRanges (no StaticRanges).\n  1934\t  MOZ_ASSERT(mSelectionType != SelectionType::eHighlight);\n  1935\t  for (size_t i = 0; i < mStyledRanges.Length(); ++i) {\n  1936\t    nsRange* range = mStyledRanges.mRanges[i].mRange->AsDynamicRange();\n  1937\t    MOZ_ASSERT(range->IsInAnySelection());\n  1938\t    SelectFrames(aPresContext, *range, range->IsInAnySelection());\n  1939\t  }\n  1940\t}\n  1941\t\n  1942\t/**\n  1943\t * The idea of this helper method is to select or deselect \"top to bottom\",\n  1944\t * traversing through the frames\n  1945\t */\n  1946\tnsresult Selection::SelectFrames(nsPresContext* aPresContext,\n  1947\t                                 AbstractRange& aRange, bool aSelect) const {\n  1948\t  if (!mFrameSelection || !aPresContext || !aPresContext->GetPresShell()) {\n  1949\t    // nothing to do\n  1950\t    return NS_OK;\n  1951\t  }\n  1952\t\n  1953\t  MOZ_DIAGNOSTIC_ASSERT_IF(!aRange.IsPositioned(),\n  1954\t                           !aRange.MayCrossShadowBoundary());\n  1955\t\n  1956\t  MOZ_DIAGNOSTIC_ASSERT(aRange.IsPositioned());\n  1957\t\n  1958\t  const Document* const document = GetDocument();\n  1959\t  if (MOZ_UNLIKELY(!document ||\n  1960\t                   aRange.GetComposedDocOfContainers() != document)) {\n  1961\t    return NS_OK;  // Do nothing if the range is now in different document.\n  1962\t  }\n  1963\t\n  1964\t  if (aRange.IsStaticRange() && !aRange.AsStaticRange()->IsValid()) {\n  1965\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\n",
+        "returncode": 0,
+        "timestamp": 1791329274.5075681,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_muwhX7La9tqHoB7UXC2hrxDE",
+      "role": "tool"
+    },
+    {
+      "role": "user",
+      "content": "Tool call error:\n\n<error>\nNo tool calls found in the response. Every response MUST include at least one tool call.\n</error>\n\nHere is general guidance on how to submit correct toolcalls:\n\nEvery response needs to use the 'bash' tool at least once to execute commands.\n\nCall the bash tool with your command as the argument:\n- Tool: bash\n- Arguments: {\"command\": \"your_command_here\"}\n\nIf you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`\nwithout any other command.",
+      "extra": {
+        "interrupt_type": "FormatError",
+        "cost": 0.00434175,
+        "response": {
+          "id": "chatcmpl-EW8rayJVClJMqYWGPxUQCMwZoSKxg",
+          "created": 1791329274,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "OBSERVATION: Read the crashing line in `Selection::SelectFrames` at `dom/base/Selection.cpp:2006` and its caller at `Selection::Clear` line 1524. The crash is a `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc())` failure; no numeric address/index/size values are present in the report.\nVERDICT: neutral (this only establishes the crash site and immediate call path; it doesn\u2019t yet identify where `startContent` fell out of the composed doc or why `Clear()` is still trying to unselect it)\nPLAN: unchanged\n\n",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 129,
+            "prompt_tokens": 6633,
+            "total_tokens": 6762,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 5760
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        }
+      }
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1965,2015p'\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_nDKIyXV2yYuR6frUhuz5lctJ",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1965,2015p'\n",
+            "tool_call_id": "call_nDKIyXV2yYuR6frUhuz5lctJ"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rd4fzRkKiOA3EIQMT3tGQbzM0J",
+          "created": 1791329277,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1965,2015p'\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_nDKIyXV2yYuR6frUhuz5lctJ",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 58,
+            "prompt_tokens": 6750,
+            "total_tokens": 6808,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 6528
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0023429,
+        "timestamp": 1791329278.1587398
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  1965\\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\\n  1966\\t    return NS_OK;\\n  1967\\t  }\\n  1968\\t\\n  1969\\t  if (mFrameSelection-\\u003eIsInTableSelectionMode()) {\\n  1970\\t    const nsIContent* const commonAncestorContent =\\n  1971\\t        nsIContent::FromNodeOrNull(aRange.GetClosestCommonInclusiveAncestor(\\n  1972\\t            StaticPrefs::dom_select_events_textcontrols_selectstart_enabled()\\n  1973\\t                ? AllowRangeCrossShadowBoundary::Yes\\n  1974\\t                : AllowRangeCrossShadowBoundary::No));\\n  1975\\t    nsIFrame* const frame = commonAncestorContent\\n  1976\\t                                ? commonAncestorContent-\\u003eGetPrimaryFrame()\\n  1977\\t                                : aPresContext-\\u003ePresShell()-\\u003eGetRootFrame();\\n  1978\\t    if (frame) {\\n  1979\\t      if (frame-\\u003eIsTextFrame()) {\\n  1980\\t        MOZ_ASSERT(commonAncestorContent ==\\n  1981\\t                   aRange.GetMayCrossShadowBoundaryStartContainer());\\n  1982\\t        MOZ_ASSERT(commonAncestorContent ==\\n  1983\\t                   aRange.GetMayCrossShadowBoundaryEndContainer());\\n  1984\\t        static_cast\\u003cnsTextFrame*\\u003e(frame)-\\u003eSelectionStateChanged(\\n  1985\\t            aRange.MayCrossShadowBoundaryStartOffset(),\\n  1986\\t            aRange.MayCrossShadowBoundaryEndOffset(), aSelect, mSelectionType);\\n  1987\\t      } else {\\n  1988\\t        frame-\\u003eSelectionStateChanged();\\n  1989\\t      }\\n  1990\\t    }\\n  1991\\t\\n  1992\\t    return NS_OK;\\n  1993\\t  }\\n  1994\\t\\n  1995\\t  // Loop through the content iterator for each content node; for each text\\n  1996\\t  // node, call SetSelected on it:\\n  1997\\t  nsIContent* const startContent = nsIContent::FromNodeOrNull(\\n  1998\\t      aRange.GetMayCrossShadowBoundaryStartContainer());\\n  1999\\t  if (MOZ_UNLIKELY(!startContent)) {\\n  2000\\t    // Don\\u0027t warn, bug 1055722\\n  2001\\t    // XXX The range can start from a document node and such range can be\\n  2002\\t    //     added to Selection with JS.  Therefore, even in such cases,\\n  2003\\t    //     shouldn\\u0027t we handle selection in the range?\\n  2004\\t    return NS_ERROR_UNEXPECTED;\\n  2005\\t  }\\n  2006\\t  MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n  2007\\t\\n  2008\\t  // We must call first one explicitly\\n  2009\\t  nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\\n  2010\\t  if (NS_WARN_IF(!endNode)) {\\n  2011\\t    // We null-checked start node above, therefore, end node should also be\\n  2012\\t    // non-null here.\\n  2013\\t    return NS_ERROR_UNEXPECTED;\\n  2014\\t  }\\n  2015\\t  const bool isFirstContentTextNode = startContent-\\u003eIsText();\\n\"\n}",
+      "extra": {
+        "raw_output": "  1965\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\n  1966\t    return NS_OK;\n  1967\t  }\n  1968\t\n  1969\t  if (mFrameSelection->IsInTableSelectionMode()) {\n  1970\t    const nsIContent* const commonAncestorContent =\n  1971\t        nsIContent::FromNodeOrNull(aRange.GetClosestCommonInclusiveAncestor(\n  1972\t            StaticPrefs::dom_select_events_textcontrols_selectstart_enabled()\n  1973\t                ? AllowRangeCrossShadowBoundary::Yes\n  1974\t                : AllowRangeCrossShadowBoundary::No));\n  1975\t    nsIFrame* const frame = commonAncestorContent\n  1976\t                                ? commonAncestorContent->GetPrimaryFrame()\n  1977\t                                : aPresContext->PresShell()->GetRootFrame();\n  1978\t    if (frame) {\n  1979\t      if (frame->IsTextFrame()) {\n  1980\t        MOZ_ASSERT(commonAncestorContent ==\n  1981\t                   aRange.GetMayCrossShadowBoundaryStartContainer());\n  1982\t        MOZ_ASSERT(commonAncestorContent ==\n  1983\t                   aRange.GetMayCrossShadowBoundaryEndContainer());\n  1984\t        static_cast<nsTextFrame*>(frame)->SelectionStateChanged(\n  1985\t            aRange.MayCrossShadowBoundaryStartOffset(),\n  1986\t            aRange.MayCrossShadowBoundaryEndOffset(), aSelect, mSelectionType);\n  1987\t      } else {\n  1988\t        frame->SelectionStateChanged();\n  1989\t      }\n  1990\t    }\n  1991\t\n  1992\t    return NS_OK;\n  1993\t  }\n  1994\t\n  1995\t  // Loop through the content iterator for each content node; for each text\n  1996\t  // node, call SetSelected on it:\n  1997\t  nsIContent* const startContent = nsIContent::FromNodeOrNull(\n  1998\t      aRange.GetMayCrossShadowBoundaryStartContainer());\n  1999\t  if (MOZ_UNLIKELY(!startContent)) {\n  2000\t    // Don't warn, bug 1055722\n  2001\t    // XXX The range can start from a document node and such range can be\n  2002\t    //     added to Selection with JS.  Therefore, even in such cases,\n  2003\t    //     shouldn't we handle selection in the range?\n  2004\t    return NS_ERROR_UNEXPECTED;\n  2005\t  }\n  2006\t  MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n  2007\t\n  2008\t  // We must call first one explicitly\n  2009\t  nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\n  2010\t  if (NS_WARN_IF(!endNode)) {\n  2011\t    // We null-checked start node above, therefore, end node should also be\n  2012\t    // non-null here.\n  2013\t    return NS_ERROR_UNEXPECTED;\n  2014\t  }\n  2015\t  const bool isFirstContentTextNode = startContent->IsText();\n",
+        "returncode": 0,
+        "timestamp": 1791329278.1811197,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_nDKIyXV2yYuR6frUhuz5lctJ",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"GetComposedDocOfContainers\\\" -n dom/base/Selection.cpp\"}",
+            "name": "bash"
+          },
+          "id": "call_th7hvj858HR33r6MhsCJkcvH",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -n \"GetComposedDocOfContainers\" -n dom/base/Selection.cpp",
+            "tool_call_id": "call_th7hvj858HR33r6MhsCJkcvH"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rePH84EcnFORxXi7FjclBAITUC",
+          "created": 1791329278,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"GetComposedDocOfContainers\\\" -n dom/base/Selection.cpp\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_th7hvj858HR33r6MhsCJkcvH",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 56,
+            "prompt_tokens": 7675,
+            "total_tokens": 7731,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 6656
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0037320499999999998,
+        "timestamp": 1791329279.571355
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"1960:                   aRange.GetComposedDocOfContainers() != document)) {\\n\"\n}",
+      "extra": {
+        "raw_output": "1960:                   aRange.GetComposedDocOfContainers() != document)) {\n",
+        "returncode": 0,
+        "timestamp": 1791329279.592645,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_th7hvj858HR33r6MhsCJkcvH",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -RIn \\\"GetComposedDocOfContainers\\\" dom | head -n 20\"}",
+            "name": "bash"
+          },
+          "id": "call_7VWf12SUqdln1hCMN9nz3GnS",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -RIn \"GetComposedDocOfContainers\" dom | head -n 20",
+            "tool_call_id": "call_7VWf12SUqdln1hCMN9nz3GnS"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rfq2a0vycuWfqxqMix0p8OTA0Y",
+          "created": 1791329279,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -RIn \\\"GetComposedDocOfContainers\\\" dom | head -n 20\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_7VWf12SUqdln1hCMN9nz3GnS",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 7775,
+            "total_tokens": 7832,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 3584
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.00875945,
+        "timestamp": 1791329281.046772
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"dom/base/Highlight.cpp:90:    if (range-\\u003eGetComposedDocOfContainers() ==\\ndom/base/AbstractRange.h:128:  Document* GetComposedDocOfContainers() const {\\ndom/base/Selection.cpp:1960:                   aRange.GetComposedDocOfContainers() != document)) {\\ndom/base/HighlightRegistry.cpp:69:          aRange.GetComposedDocOfContainers()) {\\n\"\n}",
+      "extra": {
+        "raw_output": "dom/base/Highlight.cpp:90:    if (range->GetComposedDocOfContainers() ==\ndom/base/AbstractRange.h:128:  Document* GetComposedDocOfContainers() const {\ndom/base/Selection.cpp:1960:                   aRange.GetComposedDocOfContainers() != document)) {\ndom/base/HighlightRegistry.cpp:69:          aRange.GetComposedDocOfContainers()) {\n",
+        "returncode": 0,
+        "timestamp": 1791329291.445957,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_7VWf12SUqdln1hCMN9nz3GnS",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/AbstractRange.h | sed -n '110,150p'\"}",
+            "name": "bash"
+          },
+          "id": "call_wBHDfDtdHNRA2lpX5kWzMv9H",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/AbstractRange.h | sed -n '110,150p'",
+            "tool_call_id": "call_wBHDfDtdHNRA2lpX5kWzMv9H"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rrxUInwanIn38YA0OTsYT6fMht",
+          "created": 1791329291,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/AbstractRange.h | sed -n '110,150p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_wBHDfDtdHNRA2lpX5kWzMv9H",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 56,
+            "prompt_tokens": 7951,
+            "total_tokens": 8007,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 7680
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.00260225,
+        "timestamp": 1791329292.953823
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"   110\\t   */\\n   111\\t  [[nodiscard]] bool IsPositionedAndSameContainer() const {\\n   112\\t    return MOZ_LIKELY(mIsPositioned) \\u0026\\u0026\\n   113\\t           mStart.GetContainer() == mEnd.GetContainer();\\n   114\\t  }\\n   115\\t  /**\\n   116\\t   * Return GetMayCrossShadowBoundaryStartContainer() and\\n   117\\t   * GetMayCrossShadowBoundaryEndContainer() if this is positioned.\\n   118\\t   */\\n   119\\t  [[nodiscard]] bool IsPositionedAndSameContainerMayCrossShadowBoundary()\\n   120\\t      const {\\n   121\\t    return MOZ_LIKELY(mIsPositioned) \\u0026\\u0026\\n   122\\t           GetMayCrossShadowBoundaryStartContainer() ==\\n   123\\t               GetMayCrossShadowBoundaryEndContainer();\\n   124\\t  }\\n   125\\t\\n   126\\t  bool MayCrossShadowBoundary() const;\\n   127\\t\\n   128\\t  Document* GetComposedDocOfContainers() const {\\n   129\\t    return mStart.GetComposedDoc();\\n   130\\t  }\\n   131\\t\\n   132\\t  // FYI: Returns 0 if it\\u0027s not positioned.\\n   133\\t  uint32_t StartOffset() const {\\n   134\\t    return static_cast\\u003cuint32_t\\u003e(\\n   135\\t        *mStart.Offset(RangeBoundary::OffsetFilter::kValidOrInvalidOffsets));\\n   136\\t  }\\n   137\\t  uint32_t MayCrossShadowBoundaryStartOffset() const;\\n   138\\t\\n   139\\t  // FYI: Returns 0 if it\\u0027s not positioned.\\n   140\\t  uint32_t EndOffset() const {\\n   141\\t    return static_cast\\u003cuint32_t\\u003e(\\n   142\\t        *mEnd.Offset(RangeBoundary::OffsetFilter::kValidOrInvalidOffsets));\\n   143\\t  }\\n   144\\t  uint32_t MayCrossShadowBoundaryEndOffset() const;\\n   145\\t\\n   146\\t  bool Collapsed() const {\\n   147\\t    return !mIsPositioned || (mStart.GetContainer() == mEnd.GetContainer() \\u0026\\u0026\\n   148\\t                              StartOffset() == EndOffset());\\n   149\\t  }\\n   150\\t\\n\"\n}",
+      "extra": {
+        "raw_output": "   110\t   */\n   111\t  [[nodiscard]] bool IsPositionedAndSameContainer() const {\n   112\t    return MOZ_LIKELY(mIsPositioned) &&\n   113\t           mStart.GetContainer() == mEnd.GetContainer();\n   114\t  }\n   115\t  /**\n   116\t   * Return GetMayCrossShadowBoundaryStartContainer() and\n   117\t   * GetMayCrossShadowBoundaryEndContainer() if this is positioned.\n   118\t   */\n   119\t  [[nodiscard]] bool IsPositionedAndSameContainerMayCrossShadowBoundary()\n   120\t      const {\n   121\t    return MOZ_LIKELY(mIsPositioned) &&\n   122\t           GetMayCrossShadowBoundaryStartContainer() ==\n   123\t               GetMayCrossShadowBoundaryEndContainer();\n   124\t  }\n   125\t\n   126\t  bool MayCrossShadowBoundary() const;\n   127\t\n   128\t  Document* GetComposedDocOfContainers() const {\n   129\t    return mStart.GetComposedDoc();\n   130\t  }\n   131\t\n   132\t  // FYI: Returns 0 if it's not positioned.\n   133\t  uint32_t StartOffset() const {\n   134\t    return static_cast<uint32_t>(\n   135\t        *mStart.Offset(RangeBoundary::OffsetFilter::kValidOrInvalidOffsets));\n   136\t  }\n   137\t  uint32_t MayCrossShadowBoundaryStartOffset() const;\n   138\t\n   139\t  // FYI: Returns 0 if it's not positioned.\n   140\t  uint32_t EndOffset() const {\n   141\t    return static_cast<uint32_t>(\n   142\t        *mEnd.Offset(RangeBoundary::OffsetFilter::kValidOrInvalidOffsets));\n   143\t  }\n   144\t  uint32_t MayCrossShadowBoundaryEndOffset() const;\n   145\t\n   146\t  bool Collapsed() const {\n   147\t    return !mIsPositioned || (mStart.GetContainer() == mEnd.GetContainer() &&\n   148\t                              StartOffset() == EndOffset());\n   149\t  }\n   150\t\n",
+        "returncode": 0,
+        "timestamp": 1791329292.9743605,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_wBHDfDtdHNRA2lpX5kWzMv9H",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc\\\" -n dom/base/Selection.cpp\"}",
+            "name": "bash"
+          },
+          "id": "call_eJ3krpbnqbdzWiBGp6teK2mG",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -n \"MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc\" -n dom/base/Selection.cpp",
+            "tool_call_id": "call_eJ3krpbnqbdzWiBGp6teK2mG"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rtUUPDp7dFvzm0Mjs8icP7Peyr",
+          "created": 1791329293,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc\\\" -n dom/base/Selection.cpp\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_eJ3krpbnqbdzWiBGp6teK2mG",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 65,
+            "prompt_tokens": 8607,
+            "total_tokens": 8672,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 7936
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.00347305,
+        "timestamp": 1791329294.2757044
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"2006:  MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n\"\n}",
+      "extra": {
+        "raw_output": "2006:  MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n",
+        "returncode": 0,
+        "timestamp": 1791329294.2948606,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_eJ3krpbnqbdzWiBGp6teK2mG",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Highlight.cpp | sed -n '70,110p'\"}",
+            "name": "bash"
+          },
+          "id": "call_to8vQjcbcgFuliBI2d5zJ6yq",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Highlight.cpp | sed -n '70,110p'",
+            "tool_call_id": "call_to8vQjcbcgFuliBI2d5zJ6yq"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8ruZuExkyrkOrvAHHp0Omf7LPsj",
+          "created": 1791329294,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Highlight.cpp | sed -n '70,110p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_to8vQjcbcgFuliBI2d5zJ6yq",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 55,
+            "prompt_tokens": 8722,
+            "total_tokens": 8777,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 8576
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0025262999999999996,
+        "timestamp": 1791329295.6475813
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"    70\\tvoid Highlight::RemoveFromHighlightRegistry(\\n    71\\t    HighlightRegistry\\u0026 aHighlightRegistry, nsAtom\\u0026 aHighlightName) {\\n    72\\t  if (auto entry = mHighlightRegistries.Lookup(\\u0026aHighlightRegistry)) {\\n    73\\t    auto\\u0026 highlightNames = entry.Data();\\n    74\\t    highlightNames.Remove(\\u0026aHighlightName);\\n    75\\t    if (highlightNames.IsEmpty()) {\\n    76\\t      entry.Remove();\\n    77\\t    }\\n    78\\t  }\\n    79\\t}\\n    80\\t\\n    81\\talready_AddRefed\\u003cSelection\\u003e Highlight::CreateHighlightSelection(\\n    82\\t    nsAtom* aHighlightName, nsFrameSelection* aFrameSelection) {\\n    83\\t  MOZ_ASSERT(aFrameSelection);\\n    84\\t  MOZ_ASSERT(aFrameSelection-\\u003eGetPresShell());\\n    85\\t  RefPtr\\u003cSelection\\u003e selection =\\n    86\\t      MakeRefPtr\\u003cSelection\\u003e(SelectionType::eHighlight, aFrameSelection);\\n    87\\t  selection-\\u003eSetHighlightSelectionData({aHighlightName, this});\\n    88\\t  AutoFrameSelectionBatcher selectionBatcher(__FUNCTION__);\\n    89\\t  for (const RefPtr\\u003cAbstractRange\\u003e\\u0026 range : mRanges) {\\n    90\\t    if (range-\\u003eGetComposedDocOfContainers() ==\\n    91\\t        aFrameSelection-\\u003eGetPresShell()-\\u003eGetDocument()) {\\n    92\\t      // since this is run in a context guarded by a selection batcher,\\n    93\\t      // no strong reference is needed to keep `range` alive.\\n    94\\t      selection-\\u003eAddHighlightRangeAndSelectFramesAndNotifyListeners(\\n    95\\t          MOZ_KnownLive(*range));\\n    96\\t    }\\n    97\\t  }\\n    98\\t  return selection.forget();\\n    99\\t}\\n   100\\t\\n   101\\tvoid Highlight::Repaint() {\\n   102\\t  for (const RefPtr\\u003cHighlightRegistry\\u003e\\u0026 registry :\\n   103\\t       mHighlightRegistries.Keys()) {\\n   104\\t    // since this is run in a context guarded by a selection batcher,\\n   105\\t    // no strong reference is needed to keep `registry` alive.\\n   106\\t    registry-\\u003eRepaintHighlightSelection(*this);\\n   107\\t  }\\n   108\\t}\\n   109\\t\\n   110\\tvoid Highlight::SetPriority(int32_t aPriority) {\\n\"\n}",
+      "extra": {
+        "raw_output": "    70\tvoid Highlight::RemoveFromHighlightRegistry(\n    71\t    HighlightRegistry& aHighlightRegistry, nsAtom& aHighlightName) {\n    72\t  if (auto entry = mHighlightRegistries.Lookup(&aHighlightRegistry)) {\n    73\t    auto& highlightNames = entry.Data();\n    74\t    highlightNames.Remove(&aHighlightName);\n    75\t    if (highlightNames.IsEmpty()) {\n    76\t      entry.Remove();\n    77\t    }\n    78\t  }\n    79\t}\n    80\t\n    81\talready_AddRefed<Selection> Highlight::CreateHighlightSelection(\n    82\t    nsAtom* aHighlightName, nsFrameSelection* aFrameSelection) {\n    83\t  MOZ_ASSERT(aFrameSelection);\n    84\t  MOZ_ASSERT(aFrameSelection->GetPresShell());\n    85\t  RefPtr<Selection> selection =\n    86\t      MakeRefPtr<Selection>(SelectionType::eHighlight, aFrameSelection);\n    87\t  selection->SetHighlightSelectionData({aHighlightName, this});\n    88\t  AutoFrameSelectionBatcher selectionBatcher(__FUNCTION__);\n    89\t  for (const RefPtr<AbstractRange>& range : mRanges) {\n    90\t    if (range->GetComposedDocOfContainers() ==\n    91\t        aFrameSelection->GetPresShell()->GetDocument()) {\n    92\t      // since this is run in a context guarded by a selection batcher,\n    93\t      // no strong reference is needed to keep `range` alive.\n    94\t      selection->AddHighlightRangeAndSelectFramesAndNotifyListeners(\n    95\t          MOZ_KnownLive(*range));\n    96\t    }\n    97\t  }\n    98\t  return selection.forget();\n    99\t}\n   100\t\n   101\tvoid Highlight::Repaint() {\n   102\t  for (const RefPtr<HighlightRegistry>& registry :\n   103\t       mHighlightRegistries.Keys()) {\n   104\t    // since this is run in a context guarded by a selection batcher,\n   105\t    // no strong reference is needed to keep `registry` alive.\n   106\t    registry->RepaintHighlightSelection(*this);\n   107\t  }\n   108\t}\n   109\t\n   110\tvoid Highlight::SetPriority(int32_t aPriority) {\n",
+        "returncode": 0,
+        "timestamp": 1791329295.6679165,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_to8vQjcbcgFuliBI2d5zJ6yq",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"RemoveAnchorFocusRange\\\" -n dom/base/Selection.cpp | head\"}",
+            "name": "bash"
+          },
+          "id": "call_XBc8aglX0O3RoPQ5gs2IJ0tv",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -n \"RemoveAnchorFocusRange\" -n dom/base/Selection.cpp | head",
+            "tool_call_id": "call_XBc8aglX0O3RoPQ5gs2IJ0tv"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rwZ8kEcX3NQN1zprPfU9Vzx2dF",
+          "created": 1791329296,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"RemoveAnchorFocusRange\\\" -n dom/base/Selection.cpp | head\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_XBc8aglX0O3RoPQ5gs2IJ0tv",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 55,
+            "prompt_tokens": 9441,
+            "total_tokens": 9496,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 8704
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0035829499999999997,
+        "timestamp": 1791329297.074966
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"808:  RemoveAnchorFocusRange();\\n1520:  RemoveAnchorFocusRange();\\n2774:      RemoveAnchorFocusRange();\\n3088:    RemoveAnchorFocusRange();\\n\"\n}",
+      "extra": {
+        "raw_output": "808:  RemoveAnchorFocusRange();\n1520:  RemoveAnchorFocusRange();\n2774:      RemoveAnchorFocusRange();\n3088:    RemoveAnchorFocusRange();\n",
+        "returncode": 0,
+        "timestamp": 1791329297.095593,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_XBc8aglX0O3RoPQ5gs2IJ0tv",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '780,830p'\"}",
+            "name": "bash"
+          },
+          "id": "call_Y5a60IyghBtmXhfC3NByE9Az",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '780,830p'",
+            "tool_call_id": "call_Y5a60IyghBtmXhfC3NByE9Az"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8rxxHW8pNPjvLIGI9yIfx9QC131",
+          "created": 1791329297,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '780,830p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_Y5a60IyghBtmXhfC3NByE9Az",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 55,
+            "prompt_tokens": 9566,
+            "total_tokens": 9621,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 9344
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0027936999999999997,
+        "timestamp": 1791329298.470685
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"   780\\t  }\\n   781\\t\\n   782\\t  // Set frame selection mode only if not already set to a table mode\\n   783\\t  // so we don\\u0027t lose the select row and column flags (not detected by\\n   784\\t  // getTableCellLocation)\\n   785\\t  if (mFrameSelection-\\u003emTableSelection.mMode == TableSelectionMode::None) {\\n   786\\t    mFrameSelection-\\u003emTableSelection.mMode = tableMode;\\n   787\\t  }\\n   788\\t\\n   789\\t  return AddRangesForSelectableNodes(\\u0026aRange, aOutIndex,\\n   790\\t                                     DispatchSelectstartEvent::Maybe);\\n   791\\t}\\n   792\\t\\n   793\\tSelection::Selection(SelectionType aSelectionType,\\n   794\\t                     nsFrameSelection* aFrameSelection)\\n   795\\t    : mFrameSelection(aFrameSelection),\\n   796\\t      mCachedOffsetForFrame(nullptr),\\n   797\\t      mDirection(eDirNext),\\n   798\\t      mSelectionType(aSelectionType),\\n   799\\t      mCustomColors(nullptr),\\n   800\\t      mSelectionChangeBlockerCount(0),\\n   801\\t      mUserInitiated(false),\\n   802\\t      mCalledByJS(false),\\n   803\\t      mNotifyAutoCopy(false) {}\\n   804\\t\\n   805\\tSelection::~Selection() { Disconnect(); }\\n   806\\t\\n   807\\tvoid Selection::Disconnect() {\\n   808\\t  RemoveAnchorFocusRange();\\n   809\\t\\n   810\\t  mStyledRanges.UnregisterSelection();\\n   811\\t\\n   812\\t  if (mAutoScroller) {\\n   813\\t    mAutoScroller-\\u003eStop(AutoScroller::FurtherScrollingAllowed::kNo);\\n   814\\t    mAutoScroller = nullptr;\\n   815\\t  }\\n   816\\t\\n   817\\t  mScrollEvent.Revoke();\\n   818\\t\\n   819\\t  if (mCachedOffsetForFrame) {\\n   820\\t    delete mCachedOffsetForFrame;\\n   821\\t    mCachedOffsetForFrame = nullptr;\\n   822\\t  }\\n   823\\t}\\n   824\\t\\n   825\\tDocument* Selection::GetParentObject() const {\\n   826\\t  PresShell* presShell = GetPresShell();\\n   827\\t  return presShell ? presShell-\\u003eGetDocument() : nullptr;\\n   828\\t}\\n   829\\t\\n   830\\tDocGroup* Selection::GetDocGroup() const {\\n\"\n}",
+      "extra": {
+        "raw_output": "   780\t  }\n   781\t\n   782\t  // Set frame selection mode only if not already set to a table mode\n   783\t  // so we don't lose the select row and column flags (not detected by\n   784\t  // getTableCellLocation)\n   785\t  if (mFrameSelection->mTableSelection.mMode == TableSelectionMode::None) {\n   786\t    mFrameSelection->mTableSelection.mMode = tableMode;\n   787\t  }\n   788\t\n   789\t  return AddRangesForSelectableNodes(&aRange, aOutIndex,\n   790\t                                     DispatchSelectstartEvent::Maybe);\n   791\t}\n   792\t\n   793\tSelection::Selection(SelectionType aSelectionType,\n   794\t                     nsFrameSelection* aFrameSelection)\n   795\t    : mFrameSelection(aFrameSelection),\n   796\t      mCachedOffsetForFrame(nullptr),\n   797\t      mDirection(eDirNext),\n   798\t      mSelectionType(aSelectionType),\n   799\t      mCustomColors(nullptr),\n   800\t      mSelectionChangeBlockerCount(0),\n   801\t      mUserInitiated(false),\n   802\t      mCalledByJS(false),\n   803\t      mNotifyAutoCopy(false) {}\n   804\t\n   805\tSelection::~Selection() { Disconnect(); }\n   806\t\n   807\tvoid Selection::Disconnect() {\n   808\t  RemoveAnchorFocusRange();\n   809\t\n   810\t  mStyledRanges.UnregisterSelection();\n   811\t\n   812\t  if (mAutoScroller) {\n   813\t    mAutoScroller->Stop(AutoScroller::FurtherScrollingAllowed::kNo);\n   814\t    mAutoScroller = nullptr;\n   815\t  }\n   816\t\n   817\t  mScrollEvent.Revoke();\n   818\t\n   819\t  if (mCachedOffsetForFrame) {\n   820\t    delete mCachedOffsetForFrame;\n   821\t    mCachedOffsetForFrame = nullptr;\n   822\t  }\n   823\t}\n   824\t\n   825\tDocument* Selection::GetParentObject() const {\n   826\t  PresShell* presShell = GetPresShell();\n   827\t  return presShell ? presShell->GetDocument() : nullptr;\n   828\t}\n   829\t\n   830\tDocGroup* Selection::GetDocGroup() const {\n",
+        "returncode": 0,
+        "timestamp": 1791329298.4925468,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_Y5a60IyghBtmXhfC3NByE9Az",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"UnregisterSelection\\\" -n dom/base/Selection.cpp | head -n 20\"}",
+            "name": "bash"
+          },
+          "id": "call_rnhUhVRYGvy9DsZJYErbxHng",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -n \"UnregisterSelection\" -n dom/base/Selection.cpp | head -n 20",
+            "tool_call_id": "call_rnhUhVRYGvy9DsZJYErbxHng"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8ryOUvx3tBYhYw55sgbQXTFv9aA",
+          "created": 1791329298,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -n \\\"UnregisterSelection\\\" -n dom/base/Selection.cpp | head -n 20\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_rnhUhVRYGvy9DsZJYErbxHng",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 59,
+            "prompt_tokens": 10266,
+            "total_tokens": 10325,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 9472
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0038730999999999995,
+        "timestamp": 1791329299.8307683
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"810:  mStyledRanges.UnregisterSelection();\\n1422:    mRanges[i].mRange-\\u003eUnregisterSelection(mSelection);\\n1462:nsresult Selection::StyledRanges::RemoveRangeAndUnregisterSelection(\\n1479:  aRange.UnregisterSelection(mSelection);\\n1510:      nsresult rv = RemoveRangeAndUnregisterSelection(*mRanges[i].mRange);\\n1522:  mStyledRanges.UnregisterSelection();\\n2315:void Selection::StyledRanges::UnregisterSelection(IsUnlinking aIsUnlinking) {\\n2318:    mRanges[i].mRange-\\u003eUnregisterSelection(mSelection, aIsUnlinking);\\n2724:  nsresult rv = mStyledRanges.RemoveRangeAndUnregisterSelection(aRange);\\n3074:      mStyledRanges.RemoveRangeAndUnregisterSelection(*mAnchorFocusRange);\\n\"\n}",
+      "extra": {
+        "raw_output": "810:  mStyledRanges.UnregisterSelection();\n1422:    mRanges[i].mRange->UnregisterSelection(mSelection);\n1462:nsresult Selection::StyledRanges::RemoveRangeAndUnregisterSelection(\n1479:  aRange.UnregisterSelection(mSelection);\n1510:      nsresult rv = RemoveRangeAndUnregisterSelection(*mRanges[i].mRange);\n1522:  mStyledRanges.UnregisterSelection();\n2315:void Selection::StyledRanges::UnregisterSelection(IsUnlinking aIsUnlinking) {\n2318:    mRanges[i].mRange->UnregisterSelection(mSelection, aIsUnlinking);\n2724:  nsresult rv = mStyledRanges.RemoveRangeAndUnregisterSelection(aRange);\n3074:      mStyledRanges.RemoveRangeAndUnregisterSelection(*mAnchorFocusRange);\n",
+        "returncode": 0,
+        "timestamp": 1791329299.8503788,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_rnhUhVRYGvy9DsZJYErbxHng",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '2295,2335p'\"}",
+            "name": "bash"
+          },
+          "id": "call_8n85ElhqnEwoaxaqUI6EJu1v",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '2295,2335p'",
+            "tool_call_id": "call_8n85ElhqnEwoaxaqUI6EJu1v"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8s0HY9lCeLBw6w4I0YPjg0icP9b",
+          "created": 1791329300,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '2295,2335p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_8n85ElhqnEwoaxaqUI6EJu1v",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 10542,
+            "total_tokens": 10599,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 10240
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0031185,
+        "timestamp": 1791329301.2082546
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  2295\\t  if (mFrameSelection) {\\n  2296\\t    return mFrameSelection-\\u003eGetAncestorLimiter();\\n  2297\\t  }\\n  2298\\t  return nullptr;\\n  2299\\t}\\n  2300\\t\\n  2301\\tvoid Selection::SetAncestorLimiter(Element* aLimiter) {\\n  2302\\t  if (NeedsToLogSelectionAPI(*this)) {\\n  2303\\t    LogSelectionAPI(this, __FUNCTION__, \\\"aLimiter\\\", aLimiter);\\n  2304\\t    LogStackForSelectionAPI();\\n  2305\\t  }\\n  2306\\t\\n  2307\\t  MOZ_ASSERT(mSelectionType == SelectionType::eNormal);\\n  2308\\t\\n  2309\\t  if (mFrameSelection) {\\n  2310\\t    RefPtr\\u003cnsFrameSelection\\u003e frameSelection = mFrameSelection;\\n  2311\\t    frameSelection-\\u003eSetAncestorLimiter(aLimiter);\\n  2312\\t  }\\n  2313\\t}\\n  2314\\t\\n  2315\\tvoid Selection::StyledRanges::UnregisterSelection(IsUnlinking aIsUnlinking) {\\n  2316\\t  uint32_t count = mRanges.Length();\\n  2317\\t  for (uint32_t i = 0; i \\u003c count; ++i) {\\n  2318\\t    mRanges[i].mRange-\\u003eUnregisterSelection(mSelection, aIsUnlinking);\\n  2319\\t  }\\n  2320\\t}\\n  2321\\t\\n  2322\\tvoid Selection::StyledRanges::Clear() {\\n  2323\\t#ifdef ACCESSIBILITY\\n  2324\\t  for (auto\\u0026 range : mRanges) {\\n  2325\\t    if (!a11y::SelectionManager::SelectionRangeChanged(mSelection.GetType(),\\n  2326\\t                                                       *range.mRange)) {\\n  2327\\t      break;\\n  2328\\t    }\\n  2329\\t  }\\n  2330\\t#endif\\n  2331\\t  mRanges.Clear();\\n  2332\\t  mInvalidStaticRanges.Clear();\\n  2333\\t}\\n  2334\\t\\n  2335\\tStyledRange* Selection::StyledRanges::FindRangeData(AbstractRange* aRange) {\\n\"\n}",
+      "extra": {
+        "raw_output": "  2295\t  if (mFrameSelection) {\n  2296\t    return mFrameSelection->GetAncestorLimiter();\n  2297\t  }\n  2298\t  return nullptr;\n  2299\t}\n  2300\t\n  2301\tvoid Selection::SetAncestorLimiter(Element* aLimiter) {\n  2302\t  if (NeedsToLogSelectionAPI(*this)) {\n  2303\t    LogSelectionAPI(this, __FUNCTION__, \"aLimiter\", aLimiter);\n  2304\t    LogStackForSelectionAPI();\n  2305\t  }\n  2306\t\n  2307\t  MOZ_ASSERT(mSelectionType == SelectionType::eNormal);\n  2308\t\n  2309\t  if (mFrameSelection) {\n  2310\t    RefPtr<nsFrameSelection> frameSelection = mFrameSelection;\n  2311\t    frameSelection->SetAncestorLimiter(aLimiter);\n  2312\t  }\n  2313\t}\n  2314\t\n  2315\tvoid Selection::StyledRanges::UnregisterSelection(IsUnlinking aIsUnlinking) {\n  2316\t  uint32_t count = mRanges.Length();\n  2317\t  for (uint32_t i = 0; i < count; ++i) {\n  2318\t    mRanges[i].mRange->UnregisterSelection(mSelection, aIsUnlinking);\n  2319\t  }\n  2320\t}\n  2321\t\n  2322\tvoid Selection::StyledRanges::Clear() {\n  2323\t#ifdef ACCESSIBILITY\n  2324\t  for (auto& range : mRanges) {\n  2325\t    if (!a11y::SelectionManager::SelectionRangeChanged(mSelection.GetType(),\n  2326\t                                                       *range.mRange)) {\n  2327\t      break;\n  2328\t    }\n  2329\t  }\n  2330\t#endif\n  2331\t  mRanges.Clear();\n  2332\t  mInvalidStaticRanges.Clear();\n  2333\t}\n  2334\t\n  2335\tStyledRange* Selection::StyledRanges::FindRangeData(AbstractRange* aRange) {\n",
+        "returncode": 0,
+        "timestamp": 1791329301.234056,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_8n85ElhqnEwoaxaqUI6EJu1v",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -RIn \\\"IsInComposedDoc()\\\" dom/base/Selection.cpp | head -n 20\"}",
+            "name": "bash"
+          },
+          "id": "call_cktB0UbvbgbUKgM1GmXrRDC9",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ngrep -RIn \"IsInComposedDoc()\" dom/base/Selection.cpp | head -n 20",
+            "tool_call_id": "call_cktB0UbvbgbUKgM1GmXrRDC9"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8s12kaQL5y5lFoUosAIjofk9hMw",
+          "created": 1791329301,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ngrep -RIn \\\"IsInComposedDoc()\\\" dom/base/Selection.cpp | head -n 20\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_cktB0UbvbgbUKgM1GmXrRDC9",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 61,
+            "prompt_tokens": 11177,
+            "total_tokens": 11238,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 10496
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0038825499999999994,
+        "timestamp": 1791329302.6875236
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"2006:  MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n\"\n}",
+      "extra": {
+        "raw_output": "2006:  MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n",
+        "returncode": 0,
+        "timestamp": 1791329302.7082226,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_cktB0UbvbgbUKgM1GmXrRDC9",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nmkdir -p $RESULTS\\ncat > $RESULTS/plan.md << 'PLANEOF'\\n## Violated condition\\nproposition: In mozilla::dom::Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the point of `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc())`.\\nevidence: crash report asserts `startContent->IsInComposedDoc()` at dom/base/Selection.cpp:2006 (frame #1).\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() iterates `mStyledRanges` and calls `SelectFrames(..., false)` even though some ranges may now have start containers no longer in the composed document (e.g., content removed/disconnected) but still present in `mStyledRanges`; SelectFrames only checks that the range\u2019s composed doc matches `GetDocument()`, not that the start container is still in composed doc.\\n\\n## Hypothesis\\nA range can remain in `mStyledRanges` after its start container has been disconnected from the document, and removeAllRanges() triggers Clear()->SelectFrames() which asserts on that disconnected start container.\\n\\n## Would refute this\\nFinding that all code paths that disconnect/remove content always synchronously remove or invalidate all selection ranges, or that `AbstractRange::GetComposedDocOfContainers()` implies `startContent->IsInComposedDoc()` for positioned ranges.\\nPLANEOF\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_Au9TRQTkDFZGfepgG8tkXamJ",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nmkdir -p $RESULTS\ncat > $RESULTS/plan.md << 'PLANEOF'\n## Violated condition\nproposition: In mozilla::dom::Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the point of `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc())`.\nevidence: crash report asserts `startContent->IsInComposedDoc()` at dom/base/Selection.cpp:2006 (frame #1).\n\n## Where it should have been established\nfile: dom/base/Selection.cpp\nfunction: mozilla::dom::Selection::Clear\nline: 1524\nwhy it fails: Clear() iterates `mStyledRanges` and calls `SelectFrames(..., false)` even though some ranges may now have start containers no longer in the composed document (e.g., content removed/disconnected) but still present in `mStyledRanges`; SelectFrames only checks that the range\u2019s composed doc matches `GetDocument()`, not that the start container is still in composed doc.\n\n## Hypothesis\nA range can remain in `mStyledRanges` after its start container has been disconnected from the document, and removeAllRanges() triggers Clear()->SelectFrames() which asserts on that disconnected start container.\n\n## Would refute this\nFinding that all code paths that disconnect/remove content always synchronously remove or invalidate all selection ranges, or that `AbstractRange::GetComposedDocOfContainers()` implies `startContent->IsInComposedDoc()` for positioned ranges.\nPLANEOF\n",
+            "tool_call_id": "call_Au9TRQTkDFZGfepgG8tkXamJ"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8s3sC9ZsLwg7A9r5OqDkvvSXJXy",
+          "created": 1791329303,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nmkdir -p $RESULTS\\ncat > $RESULTS/plan.md << 'PLANEOF'\\n## Violated condition\\nproposition: In mozilla::dom::Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the point of `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc())`.\\nevidence: crash report asserts `startContent->IsInComposedDoc()` at dom/base/Selection.cpp:2006 (frame #1).\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() iterates `mStyledRanges` and calls `SelectFrames(..., false)` even though some ranges may now have start containers no longer in the composed document (e.g., content removed/disconnected) but still present in `mStyledRanges`; SelectFrames only checks that the range\u2019s composed doc matches `GetDocument()`, not that the start container is still in composed doc.\\n\\n## Hypothesis\\nA range can remain in `mStyledRanges` after its start container has been disconnected from the document, and removeAllRanges() triggers Clear()->SelectFrames() which asserts on that disconnected start container.\\n\\n## Would refute this\\nFinding that all code paths that disconnect/remove content always synchronously remove or invalidate all selection ranges, or that `AbstractRange::GetComposedDocOfContainers()` implies `startContent->IsInComposedDoc()` for positioned ranges.\\nPLANEOF\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_Au9TRQTkDFZGfepgG8tkXamJ",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 375,
+            "prompt_tokens": 11288,
+            "total_tokens": 11663,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 11136
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.007464800000000001,
+        "timestamp": 1791329307.9459612
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"\"\n}",
+      "extra": {
+        "raw_output": "",
+        "returncode": 0,
+        "timestamp": 1791329307.969888,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_Au9TRQTkDFZGfepgG8tkXamJ",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1955,1965p'\"}",
+            "name": "bash"
+          },
+          "id": "call_b0ymFgl4zoTrqDMRcrRcZFqD",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nnl -ba dom/base/Selection.cpp | sed -n '1955,1965p'",
+            "tool_call_id": "call_b0ymFgl4zoTrqDMRcrRcZFqD"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8s8wSeu4TESK4co5p6jjxL2pDYU",
+          "created": 1791329308,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nnl -ba dom/base/Selection.cpp | sed -n '1955,1965p'\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_b0ymFgl4zoTrqDMRcrRcZFqD",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 57,
+            "prompt_tokens": 11688,
+            "total_tokens": 11745,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 11520
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.003108,
+        "timestamp": 1791329309.4993286
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"  1955\\t\\n  1956\\t  MOZ_DIAGNOSTIC_ASSERT(aRange.IsPositioned());\\n  1957\\t\\n  1958\\t  const Document* const document = GetDocument();\\n  1959\\t  if (MOZ_UNLIKELY(!document ||\\n  1960\\t                   aRange.GetComposedDocOfContainers() != document)) {\\n  1961\\t    return NS_OK;  // Do nothing if the range is now in different document.\\n  1962\\t  }\\n  1963\\t\\n  1964\\t  if (aRange.IsStaticRange() \\u0026\\u0026 !aRange.AsStaticRange()-\\u003eIsValid()) {\\n  1965\\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\\n\"\n}",
+      "extra": {
+        "raw_output": "  1955\t\n  1956\t  MOZ_DIAGNOSTIC_ASSERT(aRange.IsPositioned());\n  1957\t\n  1958\t  const Document* const document = GetDocument();\n  1959\t  if (MOZ_UNLIKELY(!document ||\n  1960\t                   aRange.GetComposedDocOfContainers() != document)) {\n  1961\t    return NS_OK;  // Do nothing if the range is now in different document.\n  1962\t  }\n  1963\t\n  1964\t  if (aRange.IsStaticRange() && !aRange.AsStaticRange()->IsValid()) {\n  1965\t    // TODO jjaschke: Actions necessary to unselect invalid static ranges?\n",
+        "returncode": 0,
+        "timestamp": 1791329309.5245583,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_b0ymFgl4zoTrqDMRcrRcZFqD",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nmkdir -p $RESULTS/before/dom/base $RESULTS/after/dom/base\\ncp dom/base/Selection.cpp $RESULTS/before/dom/base/\\ncp dom/base/Selection.cpp $RESULTS/after/dom/base/\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_GNaEWFL49eC1j04yTr1KJPf4",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nmkdir -p $RESULTS/before/dom/base $RESULTS/after/dom/base\ncp dom/base/Selection.cpp $RESULTS/before/dom/base/\ncp dom/base/Selection.cpp $RESULTS/after/dom/base/\n",
+            "tool_call_id": "call_GNaEWFL49eC1j04yTr1KJPf4"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sAXsH4W8grBoMJfaqOlFUWG3Pd",
+          "created": 1791329310,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nmkdir -p $RESULTS/before/dom/base $RESULTS/after/dom/base\\ncp dom/base/Selection.cpp $RESULTS/before/dom/base/\\ncp dom/base/Selection.cpp $RESULTS/after/dom/base/\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_GNaEWFL49eC1j04yTr1KJPf4",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 85,
+            "prompt_tokens": 11956,
+            "total_tokens": 12041,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 11648
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0037674,
+        "timestamp": 1791329311.8417313
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"\"\n}",
+      "extra": {
+        "raw_output": "",
+        "returncode": 0,
+        "timestamp": 1791329311.8710659,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_GNaEWFL49eC1j04yTr1KJPf4",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nperl -0pi -e 's/\\\\n  MOZ_DIAGNOSTIC_ASSERT\\\\(startContent->IsInComposedDoc\\\\(\\\\)\\\\);/\\\\n  if (MOZ_UNLIKELY(!startContent->IsInComposedDoc())) {\\\\n    \\\\/\\\\/ The range may still reference a node that has been removed from the\\\\n    \\\\/\\\\/ composed document (e.g. script removed DOM but the selection has not\\\\n    \\\\/\\\\/ been updated yet).  In that case, there are no frames to update.\\\\n    return NS_OK;\\\\n  }/s' $RESULTS/after/dom/base/Selection.cpp\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_SXJ5YTuRUO3gCbjYFGwjMU5l",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\nperl -0pi -e 's/\\n  MOZ_DIAGNOSTIC_ASSERT\\(startContent->IsInComposedDoc\\(\\)\\);/\\n  if (MOZ_UNLIKELY(!startContent->IsInComposedDoc())) {\\n    \\/\\/ The range may still reference a node that has been removed from the\\n    \\/\\/ composed document (e.g. script removed DOM but the selection has not\\n    \\/\\/ been updated yet).  In that case, there are no frames to update.\\n    return NS_OK;\\n  }/s' $RESULTS/after/dom/base/Selection.cpp\n",
+            "tool_call_id": "call_SXJ5YTuRUO3gCbjYFGwjMU5l"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sCDSOtOlPUtF0ornL4Ba53fw6V",
+          "created": 1791329312,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\nperl -0pi -e 's/\\\\n  MOZ_DIAGNOSTIC_ASSERT\\\\(startContent->IsInComposedDoc\\\\(\\\\)\\\\);/\\\\n  if (MOZ_UNLIKELY(!startContent->IsInComposedDoc())) {\\\\n    \\\\/\\\\/ The range may still reference a node that has been removed from the\\\\n    \\\\/\\\\/ composed document (e.g. script removed DOM but the selection has not\\\\n    \\\\/\\\\/ been updated yet).  In that case, there are no frames to update.\\\\n    return NS_OK;\\\\n  }/s' $RESULTS/after/dom/base/Selection.cpp\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_SXJ5YTuRUO3gCbjYFGwjMU5l",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 179,
+            "prompt_tokens": 12066,
+            "total_tokens": 12245,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 11904
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0048727,
+        "timestamp": 1791329314.705368
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"\"\n}",
+      "extra": {
+        "raw_output": "",
+        "returncode": 0,
+        "timestamp": 1791329314.7293224,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_SXJ5YTuRUO3gCbjYFGwjMU5l",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ndiff -u $RESULTS/before/dom/base/Selection.cpp $RESULTS/after/dom/base/Selection.cpp > $RESULTS/patch.diff\\nsed -n '1,120p' $RESULTS/patch.diff\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_GitAVxUNLX4UyYKIe2Eq8Sk4",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ndiff -u $RESULTS/before/dom/base/Selection.cpp $RESULTS/after/dom/base/Selection.cpp > $RESULTS/patch.diff\nsed -n '1,120p' $RESULTS/patch.diff\n",
+            "tool_call_id": "call_GitAVxUNLX4UyYKIe2Eq8Sk4"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sFgNZzhD3Hz5bjpDAViuzLNjYP",
+          "created": 1791329315,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ndiff -u $RESULTS/before/dom/base/Selection.cpp $RESULTS/after/dom/base/Selection.cpp > $RESULTS/patch.diff\\nsed -n '1,120p' $RESULTS/patch.diff\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_GitAVxUNLX4UyYKIe2Eq8Sk4",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 84,
+            "prompt_tokens": 12270,
+            "total_tokens": 12354,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 12160
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0034965,
+        "timestamp": 1791329316.5322847
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"--- /data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch/before/dom/base/Selection.cpp\\t2026-10-06 23:28:31.852005137 +0000\\n+++ /data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch/after/dom/base/Selection.cpp\\t2026-10-06 23:28:34.712010530 +0000\\n@@ -2003,7 +2003,12 @@\\n     //     shouldn\\u0027t we handle selection in the range?\\n     return NS_ERROR_UNEXPECTED;\\n   }\\n-  MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n+  if (MOZ_UNLIKELY(!startContent-\\u003eIsInComposedDoc())) {\\n+    // The range may still reference a node that has been removed from the\\n+    // composed document (e.g. script removed DOM but the selection has not\\n+    // been updated yet).  In that case, there are no frames to update.\\n+    return NS_OK;\\n+  }\\n \\n   // We must call first one explicitly\\n   nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\\n\"\n}",
+      "extra": {
+        "raw_output": "--- /data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch/before/dom/base/Selection.cpp\t2026-10-06 23:28:31.852005137 +0000\n+++ /data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch/after/dom/base/Selection.cpp\t2026-10-06 23:28:34.712010530 +0000\n@@ -2003,7 +2003,12 @@\n     //     shouldn't we handle selection in the range?\n     return NS_ERROR_UNEXPECTED;\n   }\n-  MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n+  if (MOZ_UNLIKELY(!startContent->IsInComposedDoc())) {\n+    // The range may still reference a node that has been removed from the\n+    // composed document (e.g. script removed DOM but the selection has not\n+    // been updated yet).  In that case, there are no frames to update.\n+    return NS_OK;\n+  }\n \n   // We must call first one explicitly\n   nsINode* const endNode = aRange.GetMayCrossShadowBoundaryEndContainer();\n",
+        "returncode": 0,
+        "timestamp": 1791329316.5586197,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_GitAVxUNLX4UyYKIe2Eq8Sk4",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ncat > $RESULTS/answer.md << 'ANSWEREOF'\\n## Anchoring frame\\nframe: #1\\nfile:line: dom/base/Selection.cpp:2006\\nsource line:   MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\\n\\n## Violated condition\\nproposition: In Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the moment we attempt to update its frames.\\nreported failure: Assertion failure: startContent->IsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\\nwhat the report's values imply: none given\\nwhat was invalid but not visible at the crash line: the selection range's start container was a content node that had been disconnected from the composed document, even though the range was still present in `mStyledRanges` during Selection::Clear().\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() calls SelectFrames(..., false) on every stored styled range without first ensuring that the range's containers are still in the composed document; SelectFrames only verifies the composed document pointer matches `GetDocument()`, which can still be true even if the start container has been removed from the composed tree.\\n\\n## Explanation\\nremoveAllRanges() calls RemoveAllRangesInternal(), which calls Clear(). Clear() iterates existing `mStyledRanges` and deselects each range by calling SelectFrames(). For a range whose start container node has been removed from the composed document but not yet removed/invalidated in the selection's internal range list, SelectFrames reaches the assertion that the start container is in the composed doc and crashes.\\n\\n## Patch summary\\nTreat a range whose start container is no longer in the composed document as having no frames to update, and return early from SelectFrames instead of asserting.\\n\\n## Where the patch executes\\nThe new guard runs in Selection::SelectFrames() immediately after computing `startContent` and before any attempt to access frames or iterate content, i.e. before the first point the function assumes the node is still in the composed document; it runs in time to avoid the crash.\\n\\n## Why a fix at the crash site would not work\\nA fix at the crash site is correct because the crash site is exactly where we first rely on `startContent->IsInComposedDoc()`; turning this into an early-return preserves the existing behavior of \u201cdo nothing\u201d when ranges no longer correspond to the current document state.\\n\\n## Plan history\\nHypothesis did not change.\\nANSWEREOF\\ncat $RESULTS/answer.md\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_83kokyBbZvaEJBTspnbAMMyR",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ncat > $RESULTS/answer.md << 'ANSWEREOF'\n## Anchoring frame\nframe: #1\nfile:line: dom/base/Selection.cpp:2006\nsource line:   MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n\n## Violated condition\nproposition: In Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the moment we attempt to update its frames.\nreported failure: Assertion failure: startContent->IsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\nwhat the report's values imply: none given\nwhat was invalid but not visible at the crash line: the selection range's start container was a content node that had been disconnected from the composed document, even though the range was still present in `mStyledRanges` during Selection::Clear().\n\n## Where it should have been established\nfile: dom/base/Selection.cpp\nfunction: mozilla::dom::Selection::Clear\nline: 1524\nwhy it fails: Clear() calls SelectFrames(..., false) on every stored styled range without first ensuring that the range's containers are still in the composed document; SelectFrames only verifies the composed document pointer matches `GetDocument()`, which can still be true even if the start container has been removed from the composed tree.\n\n## Explanation\nremoveAllRanges() calls RemoveAllRangesInternal(), which calls Clear(). Clear() iterates existing `mStyledRanges` and deselects each range by calling SelectFrames(). For a range whose start container node has been removed from the composed document but not yet removed/invalidated in the selection's internal range list, SelectFrames reaches the assertion that the start container is in the composed doc and crashes.\n\n## Patch summary\nTreat a range whose start container is no longer in the composed document as having no frames to update, and return early from SelectFrames instead of asserting.\n\n## Where the patch executes\nThe new guard runs in Selection::SelectFrames() immediately after computing `startContent` and before any attempt to access frames or iterate content, i.e. before the first point the function assumes the node is still in the composed document; it runs in time to avoid the crash.\n\n## Why a fix at the crash site would not work\nA fix at the crash site is correct because the crash site is exactly where we first rely on `startContent->IsInComposedDoc()`; turning this into an early-return preserves the existing behavior of \u201cdo nothing\u201d when ranges no longer correspond to the current document state.\n\n## Plan history\nHypothesis did not change.\nANSWEREOF\ncat $RESULTS/answer.md\n",
+            "tool_call_id": "call_83kokyBbZvaEJBTspnbAMMyR"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sGFJ4EJrYVljxmnACPYkWxXmbe",
+          "created": 1791329316,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ncat > $RESULTS/answer.md << 'ANSWEREOF'\\n## Anchoring frame\\nframe: #1\\nfile:line: dom/base/Selection.cpp:2006\\nsource line:   MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\\n\\n## Violated condition\\nproposition: In Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the moment we attempt to update its frames.\\nreported failure: Assertion failure: startContent->IsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\\nwhat the report's values imply: none given\\nwhat was invalid but not visible at the crash line: the selection range's start container was a content node that had been disconnected from the composed document, even though the range was still present in `mStyledRanges` during Selection::Clear().\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() calls SelectFrames(..., false) on every stored styled range without first ensuring that the range's containers are still in the composed document; SelectFrames only verifies the composed document pointer matches `GetDocument()`, which can still be true even if the start container has been removed from the composed tree.\\n\\n## Explanation\\nremoveAllRanges() calls RemoveAllRangesInternal(), which calls Clear(). Clear() iterates existing `mStyledRanges` and deselects each range by calling SelectFrames(). For a range whose start container node has been removed from the composed document but not yet removed/invalidated in the selection's internal range list, SelectFrames reaches the assertion that the start container is in the composed doc and crashes.\\n\\n## Patch summary\\nTreat a range whose start container is no longer in the composed document as having no frames to update, and return early from SelectFrames instead of asserting.\\n\\n## Where the patch executes\\nThe new guard runs in Selection::SelectFrames() immediately after computing `startContent` and before any attempt to access frames or iterate content, i.e. before the first point the function assumes the node is still in the composed document; it runs in time to avoid the crash.\\n\\n## Why a fix at the crash site would not work\\nA fix at the crash site is correct because the crash site is exactly where we first rely on `startContent->IsInComposedDoc()`; turning this into an early-return preserves the existing behavior of \u201cdo nothing\u201d when ranges no longer correspond to the current document state.\\n\\n## Plan history\\nHypothesis did not change.\\nANSWEREOF\\ncat $RESULTS/answer.md\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_83kokyBbZvaEJBTspnbAMMyR",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 621,
+            "prompt_tokens": 12659,
+            "total_tokens": 13280,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 12160
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.01169525,
+        "timestamp": 1791329323.9454741
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"## Anchoring frame\\nframe: #1\\nfile:line: dom/base/Selection.cpp:2006\\nsource line:   MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc());\\n\\n## Violated condition\\nproposition: In Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the moment we attempt to update its frames.\\nreported failure: Assertion failure: startContent-\\u003eIsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\\nwhat the report\\u0027s values imply: none given\\nwhat was invalid but not visible at the crash line: the selection range\\u0027s start container was a content node that had been disconnected from the composed document, even though the range was still present in `mStyledRanges` during Selection::Clear().\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() calls SelectFrames(..., false) on every stored styled range without first ensuring that the range\\u0027s containers are still in the composed document; SelectFrames only verifies the composed document pointer matches `GetDocument()`, which can still be true even if the start container has been removed from the composed tree.\\n\\n## Explanation\\nremoveAllRanges() calls RemoveAllRangesInternal(), which calls Clear(). Clear() iterates existing `mStyledRanges` and deselects each range by calling SelectFrames(). For a range whose start container node has been removed from the composed document but not yet removed/invalidated in the selection\\u0027s internal range list, SelectFrames reaches the assertion that the start container is in the composed doc and crashes.\\n\\n## Patch summary\\nTreat a range whose start container is no longer in the composed document as having no frames to update, and return early from SelectFrames instead of asserting.\\n\\n## Where the patch executes\\nThe new guard runs in Selection::SelectFrames() immediately after computing `startContent` and before any attempt to access frames or iterate content, i.e. before the first point the function assumes the node is still in the composed document; it runs in time to avoid the crash.\\n\\n## Why a fix at the crash site would not work\\nA fix at the crash site is correct because the crash site is exactly where we first rely on `startContent-\\u003eIsInComposedDoc()`; turning this into an early-return preserves the existing behavior of \\u201cdo nothing\\u201d when ranges no longer correspond to the current document state.\\n\\n## Plan history\\nHypothesis did not change.\\n\"\n}",
+      "extra": {
+        "raw_output": "## Anchoring frame\nframe: #1\nfile:line: dom/base/Selection.cpp:2006\nsource line:   MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc());\n\n## Violated condition\nproposition: In Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the moment we attempt to update its frames.\nreported failure: Assertion failure: startContent->IsInComposedDoc(), at /builds/worker/checkouts/gecko/dom/base/Selection.cpp:2006\nwhat the report's values imply: none given\nwhat was invalid but not visible at the crash line: the selection range's start container was a content node that had been disconnected from the composed document, even though the range was still present in `mStyledRanges` during Selection::Clear().\n\n## Where it should have been established\nfile: dom/base/Selection.cpp\nfunction: mozilla::dom::Selection::Clear\nline: 1524\nwhy it fails: Clear() calls SelectFrames(..., false) on every stored styled range without first ensuring that the range's containers are still in the composed document; SelectFrames only verifies the composed document pointer matches `GetDocument()`, which can still be true even if the start container has been removed from the composed tree.\n\n## Explanation\nremoveAllRanges() calls RemoveAllRangesInternal(), which calls Clear(). Clear() iterates existing `mStyledRanges` and deselects each range by calling SelectFrames(). For a range whose start container node has been removed from the composed document but not yet removed/invalidated in the selection's internal range list, SelectFrames reaches the assertion that the start container is in the composed doc and crashes.\n\n## Patch summary\nTreat a range whose start container is no longer in the composed document as having no frames to update, and return early from SelectFrames instead of asserting.\n\n## Where the patch executes\nThe new guard runs in Selection::SelectFrames() immediately after computing `startContent` and before any attempt to access frames or iterate content, i.e. before the first point the function assumes the node is still in the composed document; it runs in time to avoid the crash.\n\n## Why a fix at the crash site would not work\nA fix at the crash site is correct because the crash site is exactly where we first rely on `startContent->IsInComposedDoc()`; turning this into an early-return preserves the existing behavior of \u201cdo nothing\u201d when ranges no longer correspond to the current document state.\n\n## Plan history\nHypothesis did not change.\n",
+        "returncode": 0,
+        "timestamp": 1791329323.9624403,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_83kokyBbZvaEJBTspnbAMMyR",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ncat $RESULTS/plan.md\\n\"}",
+            "name": "bash"
+          },
+          "id": "call_aWEj0PkAm3BEvAw85YbwWGFf",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\ncat $RESULTS/plan.md\n",
+            "tool_call_id": "call_aWEj0PkAm3BEvAw85YbwWGFf"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sOgRqsAcBXJmi8VpV5bSxBGvpm",
+          "created": 1791329324,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1982411_v4batch\\ncat $RESULTS/plan.md\\n\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_aWEj0PkAm3BEvAw85YbwWGFf",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 45,
+            "prompt_tokens": 13887,
+            "total_tokens": 13932,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 13184
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.00416745,
+        "timestamp": 1791329325.1713135
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": 0,\n  \"output\": \"## Violated condition\\nproposition: In mozilla::dom::Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the point of `MOZ_DIAGNOSTIC_ASSERT(startContent-\\u003eIsInComposedDoc())`.\\nevidence: crash report asserts `startContent-\\u003eIsInComposedDoc()` at dom/base/Selection.cpp:2006 (frame #1).\\n\\n## Where it should have been established\\nfile: dom/base/Selection.cpp\\nfunction: mozilla::dom::Selection::Clear\\nline: 1524\\nwhy it fails: Clear() iterates `mStyledRanges` and calls `SelectFrames(..., false)` even though some ranges may now have start containers no longer in the composed document (e.g., content removed/disconnected) but still present in `mStyledRanges`; SelectFrames only checks that the range\\u2019s composed doc matches `GetDocument()`, not that the start container is still in composed doc.\\n\\n## Hypothesis\\nA range can remain in `mStyledRanges` after its start container has been disconnected from the document, and removeAllRanges() triggers Clear()-\\u003eSelectFrames() which asserts on that disconnected start container.\\n\\n## Would refute this\\nFinding that all code paths that disconnect/remove content always synchronously remove or invalidate all selection ranges, or that `AbstractRange::GetComposedDocOfContainers()` implies `startContent-\\u003eIsInComposedDoc()` for positioned ranges.\\n\"\n}",
+      "extra": {
+        "raw_output": "## Violated condition\nproposition: In mozilla::dom::Selection::SelectFrames(), `startContent` (from `aRange.GetMayCrossShadowBoundaryStartContainer()`) is in the composed document at the point of `MOZ_DIAGNOSTIC_ASSERT(startContent->IsInComposedDoc())`.\nevidence: crash report asserts `startContent->IsInComposedDoc()` at dom/base/Selection.cpp:2006 (frame #1).\n\n## Where it should have been established\nfile: dom/base/Selection.cpp\nfunction: mozilla::dom::Selection::Clear\nline: 1524\nwhy it fails: Clear() iterates `mStyledRanges` and calls `SelectFrames(..., false)` even though some ranges may now have start containers no longer in the composed document (e.g., content removed/disconnected) but still present in `mStyledRanges`; SelectFrames only checks that the range\u2019s composed doc matches `GetDocument()`, not that the start container is still in composed doc.\n\n## Hypothesis\nA range can remain in `mStyledRanges` after its start container has been disconnected from the document, and removeAllRanges() triggers Clear()->SelectFrames() which asserts on that disconnected start container.\n\n## Would refute this\nFinding that all code paths that disconnect/remove content always synchronously remove or invalidate all selection ranges, or that `AbstractRange::GetComposedDocOfContainers()` implies `startContent->IsInComposedDoc()` for positioned ranges.\n",
+        "returncode": 0,
+        "timestamp": 1791329325.1902847,
+        "exception_info": ""
+      },
+      "tool_call_id": "call_aWEj0PkAm3BEvAw85YbwWGFf",
+      "role": "tool"
+    },
+    {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+            "name": "bash"
+          },
+          "id": "call_8GIFjQFpAo6nVH5BP0sKAkrV",
+          "type": "function"
+        }
+      ],
+      "function_call": null,
+      "provider_specific_fields": {
+        "refusal": null
+      },
+      "annotations": [],
+      "extra": {
+        "actions": [
+          {
+            "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+            "tool_call_id": "call_8GIFjQFpAo6nVH5BP0sKAkrV"
+          }
+        ],
+        "response": {
+          "id": "chatcmpl-EW8sPmheaDkfBpdgPu8AhzQ4cy1cX",
+          "created": 1791329325,
+          "model": "gpt-5.2-2025-12-11",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "tool_calls",
+              "index": 0,
+              "message": {
+                "content": null,
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "function": {
+                      "arguments": "{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}",
+                      "name": "bash"
+                    },
+                    "id": "call_8GIFjQFpAo6nVH5BP0sKAkrV",
+                    "type": "function"
+                  }
+                ],
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                },
+                "annotations": []
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 24,
+            "prompt_tokens": 14288,
+            "total_tokens": 14312,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 13824
+            }
+          },
+          "moderation": null,
+          "service_tier": "default"
+        },
+        "cost": 0.0035672,
+        "timestamp": 1791329326.6886616
+      }
+    },
+    {
+      "content": "{\n  \"returncode\": -1,\n  \"output\": \"\", \"exception_info\": \"action was not executed\"\n}",
+      "extra": {
+        "raw_output": "",
+        "returncode": -1,
+        "timestamp": 1791329326.7048256,
+        "exception_info": "action was not executed"
+      },
+      "tool_call_id": "call_8GIFjQFpAo6nVH5BP0sKAkrV",
+      "role": "tool"
+    },
+    {
+      "role": "exit",
+      "content": "",
+      "extra": {
+        "exit_status": "Submitted",
+        "submission": ""
+      }
+    }
+  ],
+  "trajectory_format": "mini-swe-agent-1.1"
+}

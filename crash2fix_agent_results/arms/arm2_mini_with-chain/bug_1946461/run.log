@@ -1,0 +1,2287 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: 
+['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4chain.yam
+l']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## The chain document — read it first
+
+A static analysis of this crash stack has already been done for you. The
+task names its path. Your FIRST command reads it.
+
+For each frame it gives: the enclosing function with its class and line
+range, the source at the frame's line, and the call site in the caller
+that leads to the frame above. It also marks:
+
+  - NOT AN ANCHOR — frames that cannot be the fault (see step 1).
+  - inlined — frames the compiler folded into one physical frame. They sit
+    nearest the fault, and the field that was invalid often appears only
+    in one of them, not in the crashing function's own source.
+  - repeats #N — the stack recursed; the same function at a deeper nesting
+    level. Normal, and not itself the bug.
+  - "Line N is a comment or blank" — the build attributed the frame to a
+    line that cannot execute. Use the executable line the document names.
+
+It is derived, not authoritative. It resolves frames to source; it does
+not say where the bug is. Three limits:
+  - it only contains what was on the stack. If the condition was broken by
+    code that is not in any frame, the chain cannot show you — follow the
+    state, not the frames.
+  - the fields it lists are matched by name (mFoo/sFoo) with no type
+    checking, so some are locals and some belong to other classes.
+  - the function it names for a frame comes from a parse, not the compiler.
+
+Read the lines it points at yourself. If the source disagrees with the
+document, the source wins and you say so in an OBSERVATION.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The chain document states one under "Anchoring
+frame". Use it unless reading the source contradicts it, and say so if it
+does.
+
+The topmost in-repository frame is NOT always the anchor. Frames that are
+never the fault, and that the chain document marks NOT AN ANCHOR:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, RustMozCrash, AnnotateMozCrashReason, assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+Name the anchor as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1946461
+
+**Summary:** Crash in [@ mozilla::PresShell::GetRootFrame]
+
+**Component:** Core :: DOM: Events
+
+**Severity:** S2
+
+**Crash signature:** mozilla::PresShell::GetRootFrame
+
+**Crash reason:** `EXCEPTION_ACCESS_VIOLATION_READ`
+
+## Stack trace
+```
+#0   mozilla::UniquePtr<nsCSSFrameConstructor, 
+mozilla::DefaultDelete<nsCSSFrameCo...
+      mfbt/UniquePtr.h:287
+#0   mozilla::UniquePtr<nsCSSFrameConstructor, 
+mozilla::DefaultDelete<nsCSSFrameCo...
+      mfbt/UniquePtr.h:282
+#0   mozilla::PresShell::GetRootFrame() const
+      layout/base/PresShell.h:431
+#0   mozilla::dom::Event::GetOffsetCoords(nsPresContext*, mozilla::WidgetEvent*,
+m...
+      dom/events/Event.cpp:720
+#1   mozilla::dom::MouseEvent::OffsetPoint() const
+      dom/events/MouseEvent.cpp:404
+#2   mozilla::dom::MouseEvent::OffsetY() const
+      dom/events/MouseEvent.h:100
+#2   mozilla::dom::MouseEvent_Binding::get_offsetY(JSContext*, 
+JS::Handle<JSObject...
+      dom/bindings/MouseEventBinding.cpp:621
+#3   mozilla::dom::binding_detail::GenericGetter(JSContext*, unsigned int, 
+JS::Val...
+      dom/bindings/BindingUtils.cpp:3172
+#3   CallJSNative(JSContext*, bool (*)(JSContext*, unsigned int, JS::Value*), 
+js::...
+      js/src/vm/Interpreter.cpp:532
+#3   js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, 
+js::MaybeConstru...
+      js/src/vm/Interpreter.cpp:628
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp 
+after/layout/painting/Foo.cpp > patch.diff
+
+## Static analysis of the crash stack
+
+A static analysis of this crash stack has been prepared for you at:
+
+    /data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1946461/chai
+n.md
+
+Read it with cat as your first command. It resolves every in-repository frame
+to its enclosing function at this revision, names the anchoring frame, marks
+frames that cannot be the fault, and gives the call site linking each pair.
+It is derived from the stack trace and the source; verify what you use.
+
+Begin by reading the chain document at the path named above with cat.
+Then read the source line at its stated anchoring frame. Do not write your
+plan file yet.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.00):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+cat 
+/data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1946461/chain.md
+| sed -n '1,200p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+# Static analysis of the crash stack — bug 1946461
+
+Parent revision: `24d23a09f65c`  
+Frames in trace: 10  ·  in this repository: 10  ·  distinct: 10  ·  inlined: 6
+
+
+**Anchoring frame: `Event::GetPrimaryFrameOfEventTarget`** — 
+`dom/events/Event.cpp:720` (frame #0)
+
+4 frame(s) above or among it are marked NOT AN ANCHOR and were skipped when 
+choosing this: crash-reporting machinery that runs after the fault, 
+smart-pointer operators the crash passed through, and single-return accessors. 
+The topmost in-repository frame is not always the anchor.
+
+Line numbers are at the parent revision. Frames marked *inlined* share a frame 
+number with the one above: the compiler folded them together, and they sit 
+nearest the fault.
+
+## #0 · crashing frame  _(NOT AN ANCHOR: trivial accessor — single return 
+statement)_
+`mfbt/UniquePtr.h:287`
+In: **get** (lines 287–287)
+```cpp
+Pointer get() const
+```
+```cpp
+      285 |   explicit operator bool() const { return get() != nullptr; }
+      286 | 
+>>    287 |   Pointer get() const { return ptr(); }
+      288 | 
+      289 |   DeleterType& get_deleter() { return del(); }
+```
+
+## #0 · caller +1  _(inlined, NOT AN ANCHOR: operator plumbing — the crash 
+passed through it)_
+`mfbt/UniquePtr.h:282`
+In: **operator->** (lines 280–283)
+```cpp
+Pointer operator->() const
+```
+```cpp
+      280 |   Pointer operator->() const {
+      281 |     MOZ_ASSERT(get(), "dereferencing a UniquePtr containing nullptr 
+with ->");
+>>    282 |     return get();
+      283 |   }
+      284 | 
+```
+Calls the frame above at line 281: `get()`
+
+## #0 · caller +2  _(inlined, NOT AN ANCHOR: trivial accessor — single return 
+statement)_
+`layout/base/PresShell.h:431`
+In: **GetRootFrame** (lines 431–431)
+```cpp
+nsIFrame* GetRootFrame() const
+```
+```cpp
+      429 |    * This calls through to the frame constructor to get the root 
+frame.
+      430 |    */
+>>    431 |   nsIFrame* GetRootFrame() const { return 
+mFrameConstructor->GetRootFrame(); }
+      432 | 
+      433 |   /**
+```
+
+## #0 · caller +3  _(inlined)_
+`dom/events/Event.cpp:720`
+In: **Event::GetPrimaryFrameOfEventTarget** (lines 710–731)
+```cpp
+nsIFrame* Event::GetPrimaryFrameOfEventTarget(const nsPresContext& aPresContext,
+const WidgetEvent& aEvent)
+```
+```cpp
+      718 |   // may get its primary frame.  In this case, should we return 
+nullptr here?
+      719 |   nsIFrame* const frame = 
+content->GetPrimaryFrame(FlushType::Layout);
+>>    720 |   if (MOZ_UNLIKELY(!frame)) {
+      721 |     return nullptr;
+      722 |   }
+```
+
+## #1 · caller +4
+`dom/events/MouseEvent.cpp:404`
+In: **MouseEvent::OffsetPoint** (lines 391–413)
+```cpp
+CSSDoublePoint MouseEvent::OffsetPoint() const
+```
+
+> **Line 404 is a comment or blank — it cannot be the faulting line.** The build
+attributed the frame there; the nearest statement that can execute is line 407: 
+`MOZ_ASSERT_IF(!mUseFractionalCoords,`. Use 407, not 404.
+```cpp
+      402 |                     
+LayoutDeviceIntPoint::Floor(mWidgetRelativePoint));
+      403 |   // If this is a trusted event, mDefaultClientPoint should be 
+floored when
+>>    404 |   // it started to cache the values after the propagation.
+      405 |   // If this is an untrusted event, mDefaultClientPoint should be 
+floored when
+      406 |   // it's initialized.
+```
+
+## #2 · caller +5  _(NOT AN ANCHOR: trivial accessor — single return statement)_
+`dom/events/MouseEvent.h:100`
+In: **OffsetY** (lines 100–100)
+```cpp
+double OffsetY() const
+```
+```cpp
+       98 |   MOZ_CAN_RUN_SCRIPT_BOUNDARY CSSDoublePoint OffsetPoint() const;
+       99 |   double OffsetX() const { return OffsetPoint().x; }
+>>    100 |   double OffsetY() const { return OffsetPoint().y; }
+      101 | 
+      102 |   bool CtrlKey();
+```
+Calls the frame above at line 100: `OffsetPoint()`
+
+## #2 · caller +6  _(inlined)_
+`dom/bindings/MouseEventBinding.cpp:621`
+> path not in repository at parent revision
+
+## #3 · caller +7
+`dom/bindings/BindingUtils.cpp:3172`
+In: **GenericGetter** (lines 3157–3191)
+```cpp
+bool GenericGetter(JSContext* cx, unsigned argc, JS::Value* vp)
+```
+```cpp
+     3170 |   JS::Rooted<JSObject*> rootSelf(cx, 
+ThisPolicy::MaybeUnwrapThisObject(obj));
+     3171 |   void* self;
+>>   3172 |   {
+     3173 |     nsresult rv =
+     3174 |         ThisPolicy::UnwrapThisObject(&rootSelf, cx, self, protoID, 
+info->depth);
+```
+
+## #3 · caller +8  _(inlined)_
+`js/src/vm/Interpreter.cpp:532`
+In: **CallJSNative** (lines 513–540)
+```cpp
+bool CallJSNative(JSContext* cx, Native native, CallReason reason, const 
+CallArgs& args)
+```
+```cpp
+      530 | 
+      531 |   AutoRealm ar(cx, &args.callee());
+>>    532 |   bool ok = native(cx, args.length(), args.base());
+      533 |   if (ok) {
+      534 |     cx->check(args.rval());
+```
+
+## #3 · caller +9  _(inlined)_
+`js/src/vm/Interpreter.cpp:628`
+In: **js::InternalCallOrConstruct** (lines 588–664)
+```cpp
+bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args, 
+MaybeConstruct construct, CallReason reason /* = CallReason::Call */)
+```
+```cpp
+      626 |       }
+      627 |     }
+>>    628 |     return CallJSNative(cx, native, reason, args);
+      629 |   }
+      630 | 
+```
+Calls the frame above at line 614: `CallJSNative(cx, call, reason, args)`
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba dom/events/Event.cpp | sed -n '680,760p'
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+   680      const LayoutDeviceDoublePoint& aWidgetRelativePoint,
+   681      const CSSDoublePoint& aDefaultClientPoint) {
+   682    if (PointerLockManager::IsLocked()) {
+   683      return EventStateManager::sLastClientPoint;
+   684    }
+   685  
+   686    if (MOZ_UNLIKELY(!aPresContext) || MOZ_UNLIKELY(!aEvent) ||
+   687        !aEvent->DOMEventSupportsCoords() ||
+   688        MOZ_UNLIKELY(!aEvent->AsGUIEvent()->mWidget)) {
+   689      return aDefaultClientPoint;
+   690    }
+   691  
+   692    const PresShell* const presShell = aPresContext->GetPresShell();
+   693    if (MOZ_UNLIKELY(!presShell)) {
+   694      return CSSDoublePoint(0, 0);
+   695    }
+   696    // XXX Why don't we flush pending notifications before computing the 
+offset
+   697    // from the root frame?
+   698    const nsIFrame* const rootFrame = presShell->GetRootFrame();
+   699    if (MOZ_UNLIKELY(!rootFrame)) {
+   700      return CSSDoublePoint(0, 0);
+   701    }
+   702    const CSSPoint pt =
+   703        
+CSSPixel::FromAppUnits(nsLayoutUtils::GetEventCoordinatesRelativeTo(
+   704            aEvent, LayoutDeviceIntPoint::Round(aWidgetRelativePoint),
+   705            RelativeTo{rootFrame}));
+   706    return CSSDoublePoint(pt.x, pt.y);
+   707  }
+   708  
+   709  // static
+   710  nsIFrame* Event::GetPrimaryFrameOfEventTarget(const nsPresContext& 
+aPresContext,
+   711                                                const WidgetEvent& aEvent)
+{
+   712    const nsCOMPtr<nsIContent> content =
+   713        nsIContent::FromEventTargetOrNull(aEvent.mTarget);
+   714    if (!content) {
+   715      return nullptr;
+   716    }
+   717    // XXX Even after the event target content is moved to different 
+document, we
+   718    // may get its primary frame.  In this case, should we return nullptr 
+here?
+   719    nsIFrame* const frame = content->GetPrimaryFrame(FlushType::Layout);
+   720    if (MOZ_UNLIKELY(!frame)) {
+   721      return nullptr;
+   722    }
+   723    // For compat, see https://github.com/w3c/csswg-drafts/issues/1508. In
+SVG
+   724    // we just return the coordinates of the outer SVG box. This is all 
+kinda
+   725    // unfortunate.
+   726    if (frame->HasAnyStateBits(NS_FRAME_SVG_LAYOUT) &&
+   727        StaticPrefs::dom_events_offset_in_svg_relative_to_svg_root()) {
+   728      return SVGUtils::GetOuterSVGFrame(frame);
+   729    }
+   730    return frame;
+   731  }
+   732  
+   733  // static
+   734  CSSDoublePoint Event::GetOffsetCoords(
+   735      nsPresContext* aPresContext, WidgetEvent* aEvent,
+   736      const LayoutDeviceDoublePoint& aWidgetRelativePoint,
+   737      const CSSDoublePoint& aDefaultClientPoint) {
+   738    if (!aEvent->mTarget) {
+   739      return GetPageCoords(aPresContext, aEvent, aWidgetRelativePoint,
+   740                           aDefaultClientPoint);
+   741    }
+   742    if (!nsIContent::FromEventTarget(aEvent->mTarget) || !aPresContext) {
+   743      return CSSDoublePoint();
+   744    }
+   745    const nsIFrame* const frame =
+   746        GetPrimaryFrameOfEventTarget(*aPresContext, *aEvent);
+   747    if (MOZ_UNLIKELY(!frame)) {
+   748      return CSSDoublePoint();
+   749    }
+   750    MOZ_ASSERT(aPresContext->PresShell()->GetRootFrame());
+   751    const CSSDoublePoint clientCoords = GetClientCoords(
+   752        aPresContext, aEvent, aWidgetRelativePoint, aDefaultClientPoint);
+   753    nsPoint ptInAppUnits = CSSPixel::ToAppUnits(CSSPoint(
+   754        static_cast<float>(clientCoords.x), 
+static_cast<float>(clientCoords.y)));
+   755    if (nsLayoutUtils::TransformPoint(
+   756            RelativeTo{aPresContext->PresShell()->GetRootFrame()},
+   757            RelativeTo{frame},
+   758            ptInAppUnits) != nsLayoutUtils::TRANSFORM_SUCCEEDED) {
+   759      return CSSDoublePoint();
+   760    }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '390,460p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   390    /**
+   391     * Updates pending layout, assuming reasonable (up-to-date, or 
+mid-update for
+   392     * container queries) styling of the page. Returns whether a reflow 
+did not
+   393     * get interrupted (and thus layout should be considered fully 
+up-to-date).
+   394     */
+   395    MOZ_CAN_RUN_SCRIPT_BOUNDARY bool DoFlushLayout(bool aInterruptible);
+   396  
+   397    /**
+   398     * Note that the assumptions that determine whether we need a mobile 
+viewport
+   399     * manager may have changed.
+   400     */
+   401    MOZ_CAN_RUN_SCRIPT void MaybeRecreateMobileViewportManager(
+   402        bool aAfterInitialization);
+   403  
+   404    /**
+   405     * Returns true if this document uses mobile viewport sizing 
+(including
+   406     * processing of <meta name="viewport"> tags).
+   407     *
+   408     * Note that having a MobileViewportManager does not necessarily mean 
+using
+   409     * mobile viewport sizing, as with desktop zooming we can have a
+   410     * MobileViewportManager on desktop, but we only want to do mobile 
+viewport
+   411     * sizing on mobile. (TODO: Rename MobileViewportManager to reflect 
+its more
+   412     * general role.)
+   413     */
+   414    bool UsesMobileViewportSizing() const;
+   415  
+   416    /**
+   417     * Get the MobileViewportManager used to manage the document's mobile
+   418     * viewport. Will return null in situations where we don't have a 
+mobile
+   419     * viewport, and for documents that are not the root content document.
+   420     */
+   421    MobileViewportManager* GetMobileViewportManager() const;
+   422  
+   423    /**
+   424     * Called when document load completes.
+   425     */
+   426    void LoadComplete();
+   427  
+   428    /**
+   429     * This calls through to the frame constructor to get the root frame.
+   430     */
+   431    nsIFrame* GetRootFrame() const { return 
+mFrameConstructor->GetRootFrame(); }
+   432  
+   433    /**
+   434     * Get root scroll container frame from the frame constructor.
+   435     */
+   436    ScrollContainerFrame* GetRootScrollContainerFrame() const;
+   437  
+   438    /**
+   439     * Get the current focused content or DOM selection that should be the
+   440     * target for scrolling.
+   441     */
+   442    already_AddRefed<nsIContent> GetContentForScrolling() const;
+   443  
+   444    /**
+   445     * Get the DOM selection that should be the target for scrolling, if 
+there
+   446     * is no focused content.
+   447     */
+   448    already_AddRefed<nsIContent> GetSelectedContentForScrolling() const;
+   449  
+   450    /**
+   451     * Gets nearest scroll container frame from the specified content 
+node. The
+   452     * frame is scrollable with overflow:scroll or overflow:auto in some 
+direction
+   453     * when aDirection is eEither. Otherwise, this returns a nearest 
+scroll
+   454     * container frame that is scrollable in the specified direction.
+   455     */
+   456    ScrollContainerFrame* GetScrollContainerFrameToScrollForContent(
+   457        nsIContent* aContent, layers::ScrollDirections aDirections);
+   458  
+   459    /**
+   460     * Gets nearest scroll container frame from current focused content or
+DOM
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+rg -n "mFrameConstructor" -S layout/base/PresShell.h | head
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 2: rg: not found
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "mFrameConstructor" -n layout/base/PresShell.h | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+300:    return mFrameConstructor.get();
+431:  nsIFrame* GetRootFrame() const { return mFrameConstructor->GetRootFrame();
+}
+2984:  UniquePtr<nsCSSFrameConstructor> mFrameConstructor;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '285,320p'
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+   285      RecordFree(aPtr);
+   286      if (!mIsDestroying) {
+   287        mFrameArena.Free(aID, aPtr);
+   288      }
+   289    }
+   290  
+   291    Document* GetDocument() const { return mDocument; }
+   292  
+   293    nsPresContext* GetPresContext() const { return mPresContext; }
+   294  
+   295    nsViewManager* GetViewManager() const { return mViewManager; }
+   296  
+   297    nsRefreshDriver* GetRefreshDriver() const;
+   298  
+   299    nsCSSFrameConstructor* FrameConstructor() const {
+   300      return mFrameConstructor.get();
+   301    }
+   302  
+   303    /**
+   304     * FrameSelection will return the Frame based selection API.
+   305     * You cannot go back and forth anymore with QI between nsIDOM sel and
+   306     * nsIFrame sel.
+   307     */
+   308    already_AddRefed<nsFrameSelection> FrameSelection();
+   309  
+   310    /**
+   311     * ConstFrameSelection returns an object which methods are safe to use
+for
+   312     * example in nsIFrame code.
+   313     */
+   314    const nsFrameSelection* ConstFrameSelection() const { return 
+mSelection; }
+   315  
+   316    // Start receiving notifications from our document. If called after 
+Destroy,
+   317    // this will be ignored.
+   318    void BeginObservingDocument();
+   319  
+   320    // Stop receiving notifications from our document. If called after 
+Destroy,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '2950,3010p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  2950    void DecApproximateVisibleCount(
+  2951        VisibleFrames& aFrames,
+  2952        const Maybe<OnNonvisible>& aNonvisibleAction = Nothing());
+  2953  
+  2954    nsRevocableEventPtr<nsRunnableMethod<PresShell>>
+  2955        mUpdateApproximateFrameVisibilityEvent;
+  2956  
+  2957    // A set of frames that were visible or could be visible soon at the 
+time
+  2958    // that we last did an approximate frame visibility update.
+  2959    VisibleFrames mApproximatelyVisibleFrames;
+  2960  
+  2961  #ifdef DEBUG
+  2962    MOZ_CAN_RUN_SCRIPT_BOUNDARY bool VerifyIncrementalReflow();
+  2963    MOZ_CAN_RUN_SCRIPT_BOUNDARY void DoVerifyReflow();
+  2964    void VerifyHasDirtyRootAncestor(nsIFrame* aFrame);
+  2965  
+  2966    bool mInVerifyReflow = false;
+  2967    // The reflow root under which we're currently reflowing.  Null when
+  2968    // not in reflow.
+  2969    nsIFrame* mCurrentReflowRoot = nullptr;
+  2970  #endif  // #ifdef DEBUG
+  2971  
+  2972   private:
+  2973    // IMPORTANT: The ownership implicit in the following member variables
+  2974    // has been explicitly checked.  If you add any members to this class,
+  2975    // please make the ownership explicit (pinkerton, scc).
+  2976  
+  2977    // These are the same Document and PresContext owned by the DocViewer.
+  2978    // we must share ownership.
+  2979    // mDocument and mPresContext should've never been cleared nor swapped
+with
+  2980    // another instance while PresShell instance is alive so that it's 
+safe to
+  2981    // call their can-run- script methods without local RefPtr variables.
+  2982    MOZ_KNOWN_LIVE RefPtr<Document> const mDocument;
+  2983    MOZ_KNOWN_LIVE RefPtr<nsPresContext> const mPresContext;
+  2984    UniquePtr<nsCSSFrameConstructor> mFrameConstructor;
+  2985    nsViewManager* mViewManager;  // [WEAK] docViewer owns it so I don't 
+have to
+  2986    RefPtr<nsFrameSelection> mSelection;
+  2987    // The frame selection that last took focus on this shell, which we 
+need to
+  2988    // hide if we focus another selection. May or may not be the same as
+  2989    // `mSelection`.
+  2990    RefPtr<nsFrameSelection> mFocusedFrameSelection;
+  2991    RefPtr<nsCaret> mCaret;
+  2992    RefPtr<nsCaret> mOriginalCaret;
+  2993    RefPtr<AccessibleCaretEventHub> mAccessibleCaretEventHub;
+  2994    WeakPtr<nsDocShell> mForwardingContainer;
+  2995  
+  2996    // The `performance.now()` value when we last started to process 
+reflows.
+  2997    DOMHighResTimeStamp mLastReflowStart{0.0};
+  2998  
+  2999  #ifdef DEBUG
+  3000    // We track allocated pointers in a diagnostic hash set, to assert 
+against
+  3001    // missing/double frees. This set is allocated infallibly in the 
+PresShell
+  3002    // constructor's initialization list. The set can get quite large, so 
+we use
+  3003    // fallible allocation when inserting into it; and if these operations
+ever
+  3004    // fail, then we just get rid of the set and stop using this 
+diagnostic from
+  3005    // that point on.  (There's not much else we can do, when the set 
+grows
+  3006    // larger than the available memory.)
+  3007    UniquePtr<nsTHashSet<void*>> mAllocatedPointers{
+  3008        MakeUnique<nsTHashSet<void*>>()};
+  3009  #endif
+  3010  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "mFrameConstructor" layout/base/PresShell.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+886:  mFrameConstructor = nullptr;
+911:  mFrameConstructor = MakeUnique<nsCSSFrameConstructor>(mDocument, this);
+1364:  mFrameConstructor->WillDestroyFrameTree();
+1779:  MOZ_ASSERT(!mFrameConstructor->GetRootFrame(),
+1784:    rootFrame = mFrameConstructor->ConstructRootFrame();
+1785:    mFrameConstructor->SetRootFrame(rootFrame);
+1799:      mFrameConstructor->ContentInserted(
+1802:    // Something in mFrameConstructor->ContentInserted may have caused
+2198:    mFrameConstructor->NotifyDestroyingFrame(aFrame);
+2490:  if (!mFrameConstructor) {
+2493:  nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+2505:  return mFrameConstructor->GetPageSequenceFrame();
+2509:  return mFrameConstructor->GetCanvasFrame();
+4124:  nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+4129:  mFrameConstructor->CaptureFrameState(rootFrame, historyState);
+4161:  if (nsIFrame* rootFrame = mFrameConstructor->GetRootFrame()) {
+4552:  mFrameConstructor->CharacterDataChanged(aContent, aInfo);
+4597:    if (nsIFrame* root = mFrameConstructor->GetRootFrame()) {
+4660:  mFrameConstructor->ContentAppended(
+4681:  mFrameConstructor->ContentInserted(
+4704:  mFrameConstructor->ContentWillBeRemoved(
+4721:  mFrameConstructor->NotifyCounterStylesAreDirty();
+4729:  MOZ_ASSERT(!mFrameConstructor->GetRootFrame() || mDidInitialize,
+4770:  nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+5637:      mFrameConstructor->GetDocElementContainingBlock();
+9783:      if (nsIFrame* rootFrame = mFrameConstructor->GetRootFrame()) {
+9797:    if (nsIFrame* rootFrame = mFrameConstructor->GetRootFrame()) {
+10049:  const bool isRoot = target == mFrameConstructor->GetRootFrame();
+10336:  mFrameConstructor->RecalcQuotesAndCounters();
+10791:  nsIFrame* root1 = mFrameConstructor->GetRootFrame();
+11588:  mFrameConstructor->AddSizeOfIncludingThis(aSizes);
+11592:  nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+11607:  nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.cpp | sed -n '840,940p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   840    mReflowCountMgr->SetPresContext(mPresContext);
+   841    mReflowCountMgr->SetPresShell(this);
+   842  #endif
+   843    mLastOSWake = mLoadBegin = TimeStamp::Now();
+   844  }
+   845  
+   846  NS_INTERFACE_TABLE_HEAD(PresShell)
+   847    NS_INTERFACE_TABLE_BEGIN
+   848      // In most cases, PresShell should be treated as concrete class, but
+need to
+   849      // QI for weak reference.  Therefore, the case needed by 
+do_QueryReferent()
+   850      // should be tested first.
+   851      NS_INTERFACE_TABLE_ENTRY(PresShell, PresShell)
+   852      NS_INTERFACE_TABLE_ENTRY(PresShell, nsIDocumentObserver)
+   853      NS_INTERFACE_TABLE_ENTRY(PresShell, nsISelectionController)
+   854      NS_INTERFACE_TABLE_ENTRY(PresShell, nsISelectionDisplay)
+   855      NS_INTERFACE_TABLE_ENTRY(PresShell, nsIObserver)
+   856      NS_INTERFACE_TABLE_ENTRY(PresShell, nsISupportsWeakReference)
+   857      NS_INTERFACE_TABLE_ENTRY(PresShell, nsIMutationObserver)
+   858      NS_INTERFACE_TABLE_ENTRY_AMBIGUOUS(PresShell, nsISupports, 
+nsIObserver)
+   859    NS_INTERFACE_TABLE_END
+   860    NS_INTERFACE_TABLE_TO_MAP_SEGUE
+   861  NS_INTERFACE_MAP_END
+   862  
+   863  NS_IMPL_ADDREF(PresShell)
+   864  NS_IMPL_RELEASE(PresShell)
+   865  
+   866  PresShell::~PresShell() {
+   867    MOZ_RELEASE_ASSERT(!mForbiddenToFlush,
+   868                       "Flag should only be set temporarily, while doing 
+things "
+   869                       "that shouldn't cause destruction");
+   870    MOZ_LOG(gLog, LogLevel::Debug, ("PresShell::~PresShell this=%p", 
+this));
+   871  
+   872    if (!mHaveShutDown) {
+   873      MOZ_ASSERT_UNREACHABLE("Someone did not call PresShell::Destroy()");
+   874      Destroy();
+   875    }
+   876  
+   877    NS_ASSERTION(mCurrentEventTargetStack.IsEmpty(),
+   878                 "Huh, event content left on the stack in pres shell 
+dtor!");
+   879    NS_ASSERTION(mFirstCallbackEventRequest == nullptr &&
+   880                     mLastCallbackEventRequest == nullptr,
+   881                 "post-reflow queues not empty.  This means we're 
+leaking");
+   882  
+   883    MOZ_ASSERT(!mAllocatedPointers || mAllocatedPointers->IsEmpty(),
+   884               "Some pres arena objects were not freed");
+   885  
+   886    mFrameConstructor = nullptr;
+   887  }
+   888  
+   889  /**
+   890   * Initialize the presentation shell. Create view manager and style
+   891   * manager.
+   892   * Note this can't be merged into our constructor because caret 
+initialization
+   893   * calls AddRef() on us.
+   894   */
+   895  void PresShell::Init(nsPresContext* aPresContext, nsViewManager* 
+aViewManager) {
+   896    MOZ_ASSERT(mDocument);
+   897    MOZ_ASSERT(aPresContext);
+   898    MOZ_ASSERT(aViewManager);
+   899    MOZ_ASSERT(!mViewManager, "already initialized");
+   900  
+   901    mViewManager = aViewManager;
+   902  
+   903    // mDocument is now set.  It might have a display document whose "need
+layout/
+   904    // style" flush flags are not set, but ours will be set.  To keep 
+these
+   905    // consistent, call the flag setting functions to propagate those 
+flags up
+   906    // to the display document.
+   907    SetNeedLayoutFlush();
+   908    SetNeedStyleFlush();
+   909  
+   910    // Create our frame constructor.
+   911    mFrameConstructor = MakeUnique<nsCSSFrameConstructor>(mDocument, 
+this);
+   912  
+   913    // The document viewer owns both view manager and pres shell.
+   914    mViewManager->SetPresShell(this);
+   915  
+   916    // Bind the context to the presentation shell.
+   917    // FYI: We cannot initialize mPresContext in the constructor because 
+we
+   918    //      cannot call AttachPresShell() in it and once we initialize
+   919    //      mPresContext, other objects may refer refresh driver or 
+restyle
+   920    //      manager via mPresContext and that causes hitting MOZ_ASSERT in
+some
+   921    //      places.  Therefore, we should initialize mPresContext here 
+with
+   922    //      const_cast hack since we want to guarantee that mPresContext 
+lives
+   923    //      as long as the PresShell.
+   924    const_cast<RefPtr<nsPresContext>&>(mPresContext) = aPresContext;
+   925    mPresContext->AttachPresShell(this);
+   926  
+   927    mPresContext->InitFontCache();
+   928  
+   929    // FIXME(emilio, bug 1544185): Some Android code somehow depends on 
+the shell
+   930    // being eagerly registered as a style flush observer. This shouldn't 
+be
+   931    // needed otherwise.
+   932    EnsureStyleFlush();
+   933  
+   934    const bool accessibleCaretEnabled =
+   935        AccessibleCaretEnabled(mDocument->GetDocShell());
+   936    if (accessibleCaretEnabled) {
+   937      // Need to happen before nsFrameSelection has been set up.
+   938      mAccessibleCaretEventHub = new AccessibleCaretEventHub(this);
+   939      mAccessibleCaretEventHub->Init();
+   940    }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba dom/events/Event.cpp | sed -n '760,830p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   760    }
+   761    ptInAppUnits -= frame->GetPaddingRectRelativeToSelf().TopLeft();
+   762    const CSSPoint pt = CSSPixel::FromAppUnits(ptInAppUnits);
+   763    return CSSDoublePoint(pt.x, pt.y);
+   764  }
+   765  
+   766  // To be called ONLY by Event::GetType (which has the additional
+   767  // logic for handling user-defined events).
+   768  // static
+   769  const char16_t* Event::GetEventName(EventMessage aEventType) {
+   770    switch (aEventType) {
+   771  #define MESSAGE_TO_EVENT(name_, _message, _type, _struct) \
+   772    case _message:                                          \
+   773      return u"" #name_;
+   774  #include "mozilla/EventNameList.h"
+   775  #undef MESSAGE_TO_EVENT
+   776      default:
+   777        break;
+   778    }
+   779    // XXXldb We can hit this case for WidgetEvent objects that we didn't
+   780    // create and that are not user defined events since this function and
+   781    // SetEventType are incomplete.  (But fixing that requires fixing the
+   782    // arrays in nsEventListenerManager too, since the events for which
+   783    // this is a problem generally *are* created by Event.)
+   784    return nullptr;
+   785  }
+   786  
+   787  bool Event::DefaultPrevented(CallerType aCallerType) const {
+   788    NS_ENSURE_TRUE(mEvent, false);
+   789  
+   790    // If preventDefault() has never been called, just return false.
+   791    if (!mEvent->DefaultPrevented()) {
+   792      return false;
+   793    }
+   794  
+   795    // If preventDefault() has been called by content, return true.  
+Otherwise,
+   796    // i.e., preventDefault() has been called by chrome, return true only 
+when
+   797    // this is called by chrome.
+   798    return mEvent->DefaultPreventedByContent() ||
+   799           aCallerType == CallerType::System;
+   800  }
+   801  
+   802  bool Event::ReturnValue(CallerType aCallerType) const {
+   803    return !DefaultPrevented(aCallerType);
+   804  }
+   805  
+   806  void Event::SetReturnValue(bool aReturnValue, CallerType aCallerType) {
+   807    if (!aReturnValue) {
+   808      PreventDefaultInternal(aCallerType == CallerType::System);
+   809    }
+   810  }
+   811  
+   812  double Event::TimeStamp() {
+   813    if (mEvent->mTimeStamp.IsNull()) {
+   814      return 0.0;
+   815    }
+   816  
+   817    if (mIsMainThreadEvent) {
+   818      if (NS_WARN_IF(!mOwner)) {
+   819        return 0.0;
+   820      }
+   821  
+   822      nsPIDOMWindowInner* win = mOwner->GetAsInnerWindow();
+   823      if (NS_WARN_IF(!win)) {
+   824        return 0.0;
+   825      }
+   826  
+   827      Performance* perf = win->GetPerformance();
+   828      if (NS_WARN_IF(!perf)) {
+   829        return 0.0;
+   830      }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.cpp | sed -n '2460,2520p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  2460    Element* const limiter = frameSelection->GetAncestorLimiter();
+  2461    nsIFrame* frame = limiter ? limiter->GetPrimaryFrame()
+  2462                              : FrameConstructor()->GetRootElementFrame();
+  2463    if (!frame) {
+  2464      return NS_ERROR_FAILURE;
+  2465    }
+  2466    nsIFrame::CaretPosition pos = 
+frame->GetExtremeCaretPosition(!aForward);
+  2467  
+  2468    const nsFrameSelection::FocusMode focusMode =
+  2469        aExtend ? nsFrameSelection::FocusMode::kExtendSelection
+  2470                : nsFrameSelection::FocusMode::kCollapseToNewPoint;
+  2471    frameSelection->HandleClick(
+  2472        MOZ_KnownLive(pos.mResultContent) /* bug 1636889 */, 
+pos.mContentOffset,
+  2473        pos.mContentOffset, focusMode,
+  2474        aForward ? CaretAssociationHint::After : 
+CaretAssociationHint::Before);
+  2475    if (limiter) {
+  2476      // HandleClick resets ancestorLimiter, so set it again.
+  2477      frameSelection->SetAncestorLimiter(limiter);
+  2478    }
+  2479  
+  2480    // After ScrollSelectionIntoView(), the pending notifications might be
+  2481    // flushed and PresShell/PresContext/Frames may be dead. See bug 
+418470.
+  2482    return ScrollSelectionIntoView(SelectionType::eNormal,
+  2483                                   
+nsISelectionController::SELECTION_FOCUS_REGION,
+  2484                                   SelectionScrollMode::SyncFlush);
+  2485  }
+  2486  
+  2487  // end implementations nsISelectionController
+  2488  
+  2489  ScrollContainerFrame* PresShell::GetRootScrollContainerFrame() const {
+  2490    if (!mFrameConstructor) {
+  2491      return nullptr;
+  2492    }
+  2493    nsIFrame* rootFrame = mFrameConstructor->GetRootFrame();
+  2494    if (!rootFrame) {
+  2495      return nullptr;
+  2496    }
+  2497    nsIFrame* theFrame = rootFrame->PrincipalChildList().FirstChild();
+  2498    if (!theFrame || !theFrame->IsScrollContainerFrame()) {
+  2499      return nullptr;
+  2500    }
+  2501    return static_cast<ScrollContainerFrame*>(theFrame);
+  2502  }
+  2503  
+  2504  nsPageSequenceFrame* PresShell::GetPageSequenceFrame() const {
+  2505    return mFrameConstructor->GetPageSequenceFrame();
+  2506  }
+  2507  
+  2508  nsCanvasFrame* PresShell::GetCanvasFrame() const {
+  2509    return mFrameConstructor->GetCanvasFrame();
+  2510  }
+  2511  
+  2512  void PresShell::RestoreRootScrollPosition() {
+  2513    if (ScrollContainerFrame* sf = GetRootScrollContainerFrame()) {
+  2514      sf->ScrollToRestoredPosition();
+  2515    }
+  2516  }
+  2517  
+  2518  void PresShell::MaybeReleaseCapturingContent() {
+  2519    RefPtr<nsFrameSelection> frameSelection = FrameSelection();
+  2520    if (frameSelection) {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "GetPresShell" -n layout/base/nsPresContext.h | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+221:  mozilla::PresShell* GetPresShell() const { return mPresShell; }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/nsPresContext.h | sed -n '200,240p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   200     * @return error status
+   201     */
+   202    nsresult FlushFontCache();
+   203  
+   204    /**
+   205     * Set and detach presentation shell that this context is bound to.
+   206     * A presentation context may only be bound to a single shell.
+   207     */
+   208    void AttachPresShell(mozilla::PresShell* aPresShell);
+   209    void DetachPresShell();
+   210  
+   211    nsPresContextType Type() const { return mType; }
+   212  
+   213    /**
+   214     * Get the PresentationShell that this context is bound to.
+   215     */
+   216    mozilla::PresShell* PresShell() const {
+   217      NS_ASSERTION(mPresShell, "Null pres shell");
+   218      return mPresShell;
+   219    }
+   220  
+   221    mozilla::PresShell* GetPresShell() const { return mPresShell; }
+   222  
+   223    void DocumentCharSetChanged(NotNull<const Encoding*> aCharSet);
+   224  
+   225    mozilla::dom::PerformanceMainThread* GetPerformanceMainThread() const;
+   226    /**
+   227     * Returns the parent prescontext for this one. Returns null if this 
+is a
+   228     * root.
+   229     */
+   230    nsPresContext* GetParentPresContext() const;
+   231  
+   232    /**
+   233     * Returns the prescontext of the root content document in the same 
+process
+   234     * that contains this presentation, or null if there isn't one.
+   235     */
+   236    nsPresContext* GetInProcessRootContentDocumentPresContext();
+   237  
+   238    /**
+   239     * Returns the nearest widget for the root frame or view of this.
+   240     *
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/nsPresContext.cpp | sed -n '330,420p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   330    UpdateFontVisibility();
+   331    UpdateForcedColors(/* aNotify = */ false);
+   332  }
+   333  
+   334  static const char* gExactCallbackPrefs[] = {
+   335      "browser.active_color",
+   336      "browser.anchor_color",
+   337      "browser.visited_color",
+   338      "dom.meta-viewport.enabled",
+   339      "image.animation_mode",
+   340      "intl.accept_languages",
+   341      "layout.css.devPixelsPerPx",
+   342      "layout.css.dpi",
+   343      "layout.css.letter-spacing.model",
+   344      "layout.css.text-transform.uppercase-eszett.enabled",
+   345      "privacy.trackingprotection.enabled",
+   346      "ui.use_standins_for_native_colors",
+   347      nullptr,
+   348  };
+   349  
+   350  static const char* gPrefixCallbackPrefs[] = {
+   351      "bidi.", "browser.display.",    "browser.viewport.",
+   352      "font.", "gfx.font_rendering.", "layout.css.font-visibility.",
+   353      nullptr,
+   354  };
+   355  
+   356  void nsPresContext::Destroy() {
+   357    if (mEventManager) {
+   358      // unclear if these are needed, but can't hurt
+   359      mEventManager->NotifyDestroyPresContext(this);
+   360      mEventManager->SetPresContext(nullptr);
+   361      mEventManager = nullptr;
+   362    }
+   363  
+   364    if (mFontCache) {
+   365      mFontCache->Destroy();
+   366      mFontCache = nullptr;
+   367    }
+   368  
+   369    // Unregister preference callbacks
+   370    
+Preferences::UnregisterPrefixCallbacks(nsPresContext::PreferenceChanged,
+   371                                           gPrefixCallbackPrefs, this);
+   372    Preferences::UnregisterCallbacks(nsPresContext::PreferenceChanged,
+   373                                     gExactCallbackPrefs, this);
+   374  
+   375    mRefreshDriver = nullptr;
+   376    MOZ_ASSERT(mManagedPostRefreshObservers.IsEmpty());
+   377  }
+   378  
+   379  nsPresContext::~nsPresContext() {
+   380    MOZ_ASSERT(!mPresShell, "Presshell forgot to clear our mPresShell 
+pointer");
+   381    DetachPresShell();
+   382  
+   383    Destroy();
+   384  }
+   385  
+   386  NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(nsPresContext)
+   387    NS_INTERFACE_MAP_ENTRY(nsISupports)
+   388  NS_INTERFACE_MAP_END
+   389  
+   390  NS_IMPL_CYCLE_COLLECTING_ADDREF(nsPresContext)
+   391  NS_IMPL_CYCLE_COLLECTING_RELEASE_WITH_LAST_RELEASE(nsPresContext, 
+LastRelease())
+   392  
+   393  void nsPresContext::LastRelease() {
+   394    if (mMissingFonts) {
+   395      mMissingFonts->Clear();
+   396    }
+   397  }
+   398  
+   399  NS_IMPL_CYCLE_COLLECTION_CLASS(nsPresContext)
+   400  
+   401  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN(nsPresContext)
+   402    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mAnimationEventDispatcher);
+   403    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mDocument);
+   404    // NS_IMPL_CYCLE_COLLECTION_TRAVERSE_RAWPTR(mDeviceContext); // not 
+xpcom
+   405    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mEffectCompositor);
+   406    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mEventManager);
+   407    // NS_IMPL_CYCLE_COLLECTION_TRAVERSE_RAWPTR(mLanguage); // an atom
+   408  
+   409    // NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mTheme); // a service
+   410    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mPrintSettings);
+   411  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
+   412  
+   413  NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(nsPresContext)
+   414    NS_IMPL_CYCLE_COLLECTION_UNLINK(mAnimationEventDispatcher);
+   415    NS_IMPL_CYCLE_COLLECTION_UNLINK(mDocument);
+   416    NS_IMPL_CYCLE_COLLECTION_UNLINK(mDeviceContext);  // worth bothering?
+   417    NS_IMPL_CYCLE_COLLECTION_UNLINK(mEffectCompositor);
+   418    // NS_RELEASE(tmp->mLanguage); // an atom
+   419    // NS_IMPL_CYCLE_COLLECTION_UNLINK(mTheme); // a service
+   420    NS_IMPL_CYCLE_COLLECTION_UNLINK(mPrintSettings);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "DetachPresShell" -n layout/base/nsPresContext.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+381:  DetachPresShell();
+1036:void nsPresContext::DetachPresShell() {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/nsPresContext.cpp | sed -n '1000,1065p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1000    auto* top = browsingContext->Top();
+  1001    SetColorSchemeOverride([&] {
+  1002      auto overriden = top->PrefersColorSchemeOverride();
+  1003      if (overriden != PrefersColorSchemeOverride::None) {
+  1004        return overriden;
+  1005      }
+  1006      if (!StaticPrefs::
+  1007              
+layout_css_iframe_embedder_prefers_color_scheme_content_enabled()) {
+  1008        return top->GetEmbedderColorSchemes().mPreferred;
+  1009      }
+  1010      return browsingContext->GetEmbedderColorSchemes().mPreferred;
+  1011    }());
+  1012  
+  1013    UpdateForcedColors();
+  1014  
+  1015    SetInRDMPane(top->GetInRDMPane());
+  1016  
+  1017    if (doc == mDocument) {
+  1018      // Medium doesn't apply to resource documents, etc.
+  1019      RefPtr<nsAtom> mediumToEmulate;
+  1020      if (MOZ_UNLIKELY(!top->GetMediumOverride().IsEmpty())) {
+  1021        nsAutoString lower;
+  1022        nsContentUtils::ASCIIToLower(top->GetMediumOverride(), lower);
+  1023        mediumToEmulate = NS_Atomize(lower);
+  1024      }
+  1025      EmulateMedium(mediumToEmulate);
+  1026    }
+  1027  
+  1028    mDocument->EnumerateExternalResources([](dom::Document& aSubResource) 
+{
+  1029      if (nsPresContext* subResourcePc = aSubResource.GetPresContext()) {
+  1030        subResourcePc->RecomputeBrowsingContextDependentData();
+  1031      }
+  1032      return CallState::Continue;
+  1033    });
+  1034  }
+  1035  
+  1036  void nsPresContext::DetachPresShell() {
+  1037    // The counter style manager's destructor needs to deallocate with the
+  1038    // presshell arena. Disconnect it before nulling out the shell.
+  1039    //
+  1040    // XXXbholley: Given recent refactorings, it probably makes more sense
+to
+  1041    // just null our mPresShell at the bottom of this function. I'm 
+leaving it
+  1042    // this way to preserve the old ordering, but I doubt anything would 
+break.
+  1043    if (mCounterStyleManager) {
+  1044      mCounterStyleManager->Disconnect();
+  1045      mCounterStyleManager = nullptr;
+  1046    }
+  1047  
+  1048    mPresShell = nullptr;
+  1049  
+  1050    CancelManagedPostRefreshObservers();
+  1051  
+  1052    if (mAnimationEventDispatcher) {
+  1053      mAnimationEventDispatcher->Disconnect();
+  1054      mAnimationEventDispatcher = nullptr;
+  1055    }
+  1056    if (mEffectCompositor) {
+  1057      mEffectCompositor->Disconnect();
+  1058      mEffectCompositor = nullptr;
+  1059    }
+  1060    if (mTransitionManager) {
+  1061      mTransitionManager->Disconnect();
+  1062      mTransitionManager = nullptr;
+  1063    }
+  1064    if (mAnimationManager) {
+  1065      mAnimationManager->Disconnect();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "DetachPresShell()" -n layout/base/PresShell.cpp | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+1388:    mPresContext->DetachPresShell();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.cpp | sed -n '1320,1415p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1320    mPendingScrollResnap.Clear();
+  1321  
+  1322    if (mViewManager) {
+  1323      // Clear the view manager's weak pointer back to |this| in case it
+  1324      // was leaked.
+  1325      mViewManager->SetPresShell(nullptr);
+  1326      mViewManager = nullptr;
+  1327    }
+  1328  
+  1329    nsRefreshDriver* rd = GetPresContext()->RefreshDriver();
+  1330  
+  1331    // This shell must be removed from the document before the frame
+  1332    // hierarchy is torn down to avoid finding deleted frames through
+  1333    // this presshell while the frames are being torn down
+  1334    if (mDocument) {
+  1335      NS_ASSERTION(mDocument->GetPresShell() == this, "Wrong shell?");
+  1336      mDocument->ClearServoRestyleRoot();
+  1337      mDocument->DeletePresShell();
+  1338  
+  1339      if (mDocument->HasAnimationController()) {
+  1340        
+mDocument->GetAnimationController()->NotifyRefreshDriverDestroying(rd);
+  1341      }
+  1342    }
+  1343  
+  1344    if (mPresContext) {
+  1345      
+rd->CancelPendingAnimationEvents(mPresContext->AnimationEventDispatcher());
+  1346    }
+  1347  
+  1348    // Revoke any pending events.  We need to do this and cancel pending 
+reflows
+  1349    // before we destroy the frame constructor, since apparently frame 
+destruction
+  1350    // sometimes spins the event queue when plug-ins are involved(!).
+  1351    // XXXmats is this still needed now that plugins are gone?
+  1352    StopObservingRefreshDriver();
+  1353    mObservingStyleFlushes = false;
+  1354  
+  1355    if (rd->GetPresContext() == GetPresContext()) {
+  1356      rd->RevokeViewManagerFlush();
+  1357      rd->ClearHasScheduleFlush();
+  1358    }
+  1359  
+  1360    CancelAllPendingReflows();
+  1361    CancelPostedReflowCallbacks();
+  1362  
+  1363    // Destroy the frame constructor. This will destroy the frame 
+hierarchy
+  1364    mFrameConstructor->WillDestroyFrameTree();
+  1365  
+  1366    NS_WARNING_ASSERTION(!mAutoWeakFrames && mWeakFrames.IsEmpty(),
+  1367                         "Weak frames alive after destroying 
+FrameManager");
+  1368    while (mAutoWeakFrames) {
+  1369      mAutoWeakFrames->Clear(this);
+  1370    }
+  1371    const nsTArray<WeakFrame*> weakFrames = ToArray(mWeakFrames);
+  1372    for (WeakFrame* weakFrame : weakFrames) {
+  1373      weakFrame->Clear(this);
+  1374    }
+  1375  
+  1376    // Terminate AccessibleCaretEventHub after tearing down the frame tree
+so that
+  1377    // we don't need to remove caret element's frame in
+  1378    // AccessibleCaret::RemoveCaretElement().
+  1379    if (mAccessibleCaretEventHub) {
+  1380      mAccessibleCaretEventHub->Terminate();
+  1381      mAccessibleCaretEventHub = nullptr;
+  1382    }
+  1383  
+  1384    if (mPresContext) {
+  1385      // We hold a reference to the pres context, and it holds a weak link
+back
+  1386      // to us. To avoid the pres context having a dangling reference, set
+its
+  1387      // pres shell to nullptr
+  1388      mPresContext->DetachPresShell();
+  1389    }
+  1390  
+  1391    mHaveShutDown = true;
+  1392  
+  1393    mTouchManager.Destroy();
+  1394  }
+  1395  
+  1396  void PresShell::StopObservingRefreshDriver() {
+  1397    nsRefreshDriver* rd = mPresContext->RefreshDriver();
+  1398    if (mResizeEventPending) {
+  1399      rd->RemoveResizeEventFlushObserver(this);
+  1400    }
+  1401    if (mObservingStyleFlushes) {
+  1402      rd->RemoveStyleFlushObserver(this);
+  1403    }
+  1404  }
+  1405  
+  1406  void PresShell::StartObservingRefreshDriver() {
+  1407    nsRefreshDriver* rd = mPresContext->RefreshDriver();
+  1408    if (mResizeEventPending) {
+  1409      rd->AddResizeEventFlushObserver(this);
+  1410    }
+  1411    if (mObservingStyleFlushes) {
+  1412      rd->AddStyleFlushObserver(this);
+  1413    }
+  1414  }
+  1415  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: PresShell::mFrameConstructor is non-null at the point 
+PresShell::GetRootFrame() is called from Event::GetClientCoords.
+evidence: stack shows crash in PresShell::GetRootFrame() at 
+layout/base/PresShell.h:431 executing `return 
+mFrameConstructor->GetRootFrame();` via UniquePtr::operator->; crash reason 
+EXCEPTION_ACCESS_VIOLATION_READ implies dereference of null/invalid 
+mFrameConstructor.
+
+## Where it should have been established
+file: dom/events/Event.cpp
+function: mozilla::dom::Event::GetClientCoords
+line: 692
+why it fails: GetClientCoords only checks `presShell = 
+aPresContext->GetPresShell()` for non-null, but PresShell::Destroy() detaches 
+the pres shell from the pres context late (after 
+`mFrameConstructor->WillDestroyFrameTree()`), and the PresShell destructor sets 
+`mFrameConstructor = nullptr`. Thus callers can observe a PresShell pointer that
+still exists but no longer has a frame constructor, leading to null deref when 
+calling GetRootFrame().
+
+## Hypothesis
+During event processing (offsetY), aPresContext still returns a PresShell that 
+is in teardown / partially destroyed, with mFrameConstructor already cleared, so
+calling GetRootFrame crashes.
+
+## Would refute this
+If PresShell guarantees mFrameConstructor is never null while 
+nsPresContext::GetPresShell() can return it (e.g., mFrameConstructor cleared 
+only after DetachPresShell and no one can call into it), or if GetClientCoords 
+already guards against a null mFrameConstructor / shutdown state.
+PLANEOF
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "GetClientCoords" -n dom/events/Event.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+661:  const CSSDoublePoint clientCoords = Event::GetClientCoords(
+678:CSSDoublePoint Event::GetClientCoords(
+751:  const CSSDoublePoint clientCoords = GetClientCoords(
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba dom/events/Event.cpp | sed -n '668,710p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   668                aPresContext->PresShell()->GetRootScrollContainerFrame()) 
+{
+   669          return sf->GetScrollPosition();
+   670        }
+   671      }
+   672      return nsPoint{};
+   673    }());
+   674    return clientCoords + CSSDoublePoint(scrollPoint.x, scrollPoint.y);
+   675  }
+   676  
+   677  // static
+   678  CSSDoublePoint Event::GetClientCoords(
+   679      nsPresContext* aPresContext, WidgetEvent* aEvent,
+   680      const LayoutDeviceDoublePoint& aWidgetRelativePoint,
+   681      const CSSDoublePoint& aDefaultClientPoint) {
+   682    if (PointerLockManager::IsLocked()) {
+   683      return EventStateManager::sLastClientPoint;
+   684    }
+   685  
+   686    if (MOZ_UNLIKELY(!aPresContext) || MOZ_UNLIKELY(!aEvent) ||
+   687        !aEvent->DOMEventSupportsCoords() ||
+   688        MOZ_UNLIKELY(!aEvent->AsGUIEvent()->mWidget)) {
+   689      return aDefaultClientPoint;
+   690    }
+   691  
+   692    const PresShell* const presShell = aPresContext->GetPresShell();
+   693    if (MOZ_UNLIKELY(!presShell)) {
+   694      return CSSDoublePoint(0, 0);
+   695    }
+   696    // XXX Why don't we flush pending notifications before computing the 
+offset
+   697    // from the root frame?
+   698    const nsIFrame* const rootFrame = presShell->GetRootFrame();
+   699    if (MOZ_UNLIKELY(!rootFrame)) {
+   700      return CSSDoublePoint(0, 0);
+   701    }
+   702    const CSSPoint pt =
+   703        
+CSSPixel::FromAppUnits(nsLayoutUtils::GetEventCoordinatesRelativeTo(
+   704            aEvent, LayoutDeviceIntPoint::Round(aWidgetRelativePoint),
+   705            RelativeTo{rootFrame}));
+   706    return CSSDoublePoint(pt.x, pt.y);
+   707  }
+   708  
+   709  // static
+   710  nsIFrame* Event::GetPrimaryFrameOfEventTarget(const nsPresContext& 
+aPresContext,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "bool mHaveShutDown" -n layout/base/PresShell.h
+```
+
+Tool:
+<returncode>
+0
+<output>
+3195:  bool mHaveShutDown : 1;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '3180,3210p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  3180  
+  3181    bool mDidInitialize : 1;
+  3182    bool mIsDestroying : 1;
+  3183    bool mIsReflowing : 1;
+  3184    bool mIsObservingDocument : 1;
+  3185  
+  3186    // Whether we shouldn't ever get to FlushPendingNotifications. This 
+flag is
+  3187    // meant only to sanity-check / assert that FlushPendingNotifications 
+doesn't
+  3188    // happen during certain periods of time. It shouldn't be made public 
+nor used
+  3189    // for other purposes.
+  3190    bool mForbiddenToFlush : 1;
+  3191  
+  3192    // We've been disconnected from the document.  We will refuse to paint
+the
+  3193    // document until either our timer fires or all frames are 
+constructed.
+  3194    bool mIsDocumentGone : 1;
+  3195    bool mHaveShutDown : 1;
+  3196  
+  3197    // For all documents we initially lock down painting.
+  3198    bool mPaintingSuppressed : 1;
+  3199  
+  3200    // Indicates that it is safe to unlock painting once all pending 
+reflows
+  3201    // have been processed.
+  3202    bool mShouldUnsuppressPainting : 1;
+  3203  
+  3204    bool mIgnoreFrameDestruction : 1;
+  3205  
+  3206    bool mIsActive : 1;
+  3207    bool mFrozen : 1;
+  3208    bool mIsFirstPaint : 1;
+  3209    bool mObservesMutationsForPrint : 1;
+  3210  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "HaveShutDown" -n layout/base/PresShell.h | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+3195:  bool mHaveShutDown : 1;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "mHaveShutDown" layout/base/PresShell.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+475:    if (!mPresShell->mHaveShutDown) {
+802:      mHaveShutDown(false),
+872:  if (!mHaveShutDown) {
+1147:  if (mHaveShutDown) {
+1391:  mHaveShutDown = true;
+1788:  NS_ENSURE_STATE(!mHaveShutDown);
+1806:    NS_ENSURE_STATE(!mHaveShutDown);
+4151:      mHaveShutDown) {
+4181:  if (!mHaveShutDown) {
+6288:  if (mHaveShutDown || mIsDestroying) {
+6360:  if (!mHaveShutDown && !mIsDestroying &&
+6408:  if (mHaveShutDown || mIsDestroying) {
+7045:      mPresContext && !mHaveShutDown && 
+nsContentUtils::IsSafeToRunScript();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '1100,1165p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1100     * This may happen only if if the most recent reflow was interrupted.
+  1101     */
+  1102    bool SuppressInterruptibleReflows() const {
+  1103      return mWasLastReflowInterrupted;
+  1104    }
+  1105  
+  1106    
+//////////////////////////////////////////////////////////////////////////////
+  1107    // Approximate frame visibility tracking public API.
+  1108    
+//////////////////////////////////////////////////////////////////////////////
+  1109  
+  1110    /**
+  1111     * Schedule an update of the list of approximately visible frames 
+"soon".
+  1112     * This lets the refresh driver know that we want a visibility update 
+in the
+  1113     * near future. The refresh driver applies its own heuristics and 
+throttling
+  1114     * to decide when to actually perform the visibility update.
+  1115     */
+  1116    void ScheduleApproximateFrameVisibilityUpdateSoon();
+  1117  
+  1118    /**
+  1119     * Schedule an update of the list of approximately visible frames 
+"now". The
+  1120     * update runs asynchronously, but it will be posted to the event loop
+  1121     * immediately. Prefer the "soon" variation of this method when 
+possible, as
+  1122     * this variation ignores the refresh driver's heuristics.
+  1123     */
+  1124    void ScheduleApproximateFrameVisibilityUpdateNow();
+  1125  
+  1126    /**
+  1127     * Clears the current list of approximately visible frames on this 
+pres shell
+  1128     * and replaces it with frames that are in the display list @aList.
+  1129     */
+  1130    void RebuildApproximateFrameVisibilityDisplayList(const nsDisplayList&
+aList);
+  1131    void RebuildApproximateFrameVisibility(nsRect* aRect = nullptr,
+  1132                                           bool aRemoveOnly = false);
+  1133  
+  1134    /**
+  1135     * Ensures @aFrame is in the list of approximately visible frames.
+  1136     */
+  1137    void EnsureFrameInApproximatelyVisibleList(nsIFrame* aFrame);
+  1138  
+  1139    /// Removes @aFrame from the list of approximately visible frames if 
+present.
+  1140    void RemoveFrameFromApproximatelyVisibleList(nsIFrame* aFrame);
+  1141  
+  1142    /// Whether we should assume all frames are visible.
+  1143    bool AssumeAllFramesVisible();
+  1144  
+  1145    /**
+  1146     * Returns whether the document's style set's rule processor for the
+  1147     * specified level of the cascade is shared by multiple style sets.
+  1148     *
+  1149     * @param aSheetType One of the nsIStyleSheetService.*_SHEET 
+constants.
+  1150     */
+  1151    nsresult HasRuleProcessorUsedByMultipleStyleSets(uint32_t aSheetType,
+  1152                                                     bool* aRetVal);
+  1153  
+  1154    /**
+  1155     * Returns whether or not the document has ever handled user input
+  1156     */
+  1157    bool HasHandledUserInput() const { return mHasHandledUserInput; }
+  1158  
+  1159    MOZ_CAN_RUN_SCRIPT void FireResizeEvent();
+  1160    MOZ_CAN_RUN_SCRIPT void FireResizeEventSync();
+  1161  
+  1162    void NativeAnonymousContentWillBeRemoved(nsIContent* aAnonContent);
+  1163  
+  1164    /**
+  1165     * See HTMLDocument.setKeyPressEventModel() in HTMLDocument.webidl for
+the
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "ShutDown" layout/base/PresShell.h | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+3195:  bool mHaveShutDown : 1;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+grep -n "IsDestroying" layout/base/PresShell.h | head -n 30
+```
+
+Tool:
+<returncode>
+0
+<output>
+250:  bool IsDestroying() { return mIsDestroying; }
+286:    if (!mIsDestroying) {
+3182:  bool mIsDestroying : 1;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+nl -ba layout/base/PresShell.h | sed -n '235,260p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   235    const nsPoint& GetLastOverWindowPointerLocation() const {
+   236      return mLastOverWindowPointerLocation;
+   237    }
+   238  
+   239    MOZ_CAN_RUN_SCRIPT void Init(nsPresContext*, nsViewManager*);
+   240  
+   241    /**
+   242     * All callers are responsible for calling |Destroy| after calling
+   243     * |EndObservingDocument|.  It needs to be separate only because form
+   244     * controls incorrectly store their data in the frames rather than the
+   245     * content model and printing calls |EndObservingDocument| multiple
+   246     * times to make form controls behave nicely when printed.
+   247     */
+   248    void Destroy();
+   249  
+   250    bool IsDestroying() { return mIsDestroying; }
+   251  
+   252    /**
+   253     * All frames owned by the shell are allocated from an arena.  They
+   254     * are also recycled using free lists.  Separate free lists are
+   255     * maintained for each frame type (aID), which must always correspond
+   256     * to the same aSize value.  AllocateFrame is infallible and will 
+abort
+   257     * on out-of-memory.
+   258     */
+   259    void* AllocateFrame(nsQueryFrame::FrameIID aID, size_t aSize) {
+   260  #define FRAME_ID(classname, ...)                                  \
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+mkdir -p $RESULTS/before/dom/events $RESULTS/after/dom/events
+cp dom/events/Event.cpp $RESULTS/before/dom/events/
+cp dom/events/Event.cpp $RESULTS/after/dom/events/
+perl -0777 -pe 's/  const PresShell\* const presShell = 
+aPresContext->GetPresShell\(\);\n  if \(MOZ_UNLIKELY\(!presShell\)\) \{\n    
+return CSSDoublePoint\(0, 0\);\n  \}/  const PresShell* const presShell = 
+aPresContext->GetPresShell();\n  if (MOZ_UNLIKELY(!presShell) || 
+MOZ_UNLIKELY(presShell->IsDestroying()) ||\n      
+MOZ_UNLIKELY(!presShell->FrameConstructor())) {\n    return CSSDoublePoint(0, 
+0);\n  }/s' -i $RESULTS/after/dom/events/Event.cpp
+cd $RESULTS && diff -u before/dom/events/Event.cpp after/dom/events/Event.cpp > 
+patch.diff
+
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 31, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+cd $RESULTS
+ls -l patch.diff
+head -n 60 patch.diff
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+-rw-rw-r-- 1 cc cc 516 Oct 14 16:19 patch.diff
+--- before/dom/events/Event.cpp 2026-10-14 16:19:12.963341260 +0000
++++ after/dom/events/Event.cpp  2026-10-14 16:19:12.971341273 +0000
+@@ -690,7 +690,8 @@
+   }
+ 
+   const PresShell* const presShell = aPresContext->GetPresShell();
+-  if (MOZ_UNLIKELY(!presShell)) {
++  if (MOZ_UNLIKELY(!presShell) || MOZ_UNLIKELY(presShell->IsDestroying()) ||
++      MOZ_UNLIKELY(!presShell->FrameConstructor())) {
+     return CSSDoublePoint(0, 0);
+   }
+   // XXX Why don't we flush pending notifications before computing the offset
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 32, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+cat $RESULTS/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: PresShell::mFrameConstructor is non-null at the point 
+PresShell::GetRootFrame() is called from Event::GetClientCoords.
+evidence: stack shows crash in PresShell::GetRootFrame() at 
+layout/base/PresShell.h:431 executing `return 
+mFrameConstructor->GetRootFrame();` via UniquePtr::operator->; crash reason 
+EXCEPTION_ACCESS_VIOLATION_READ implies dereference of null/invalid 
+mFrameConstructor.
+
+## Where it should have been established
+file: dom/events/Event.cpp
+function: mozilla::dom::Event::GetClientCoords
+line: 692
+why it fails: GetClientCoords only checks `presShell = 
+aPresContext->GetPresShell()` for non-null, but PresShell::Destroy() detaches 
+the pres shell from the pres context late (after 
+`mFrameConstructor->WillDestroyFrameTree()`), and the PresShell destructor sets 
+`mFrameConstructor = nullptr`. Thus callers can observe a PresShell pointer that
+still exists but no longer has a frame constructor, leading to null deref when 
+calling GetRootFrame().
+
+## Hypothesis
+During event processing (offsetY), aPresContext still returns a PresShell that 
+is in teardown / partially destroyed, with mFrameConstructor already cleared, so
+calling GetRootFrame crashes.
+
+## Would refute this
+If PresShell guarantees mFrameConstructor is never null while 
+nsPresContext::GetPresShell() can return it (e.g., mFrameConstructor cleared 
+only after DetachPresShell and no one can call into it), or if GetClientCoords 
+already guards against a null mFrameConstructor / shutdown state.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 33, $0.19):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: dom/events/Event.cpp:720
+source line:   if (MOZ_UNLIKELY(!frame)) {
+
+## Violated condition
+proposition: In mozilla::dom::Event::GetClientCoords, the PresShell returned by 
+aPresContext->GetPresShell() has a non-null mFrameConstructor when 
+presShell->GetRootFrame() is called.
+reported failure: EXCEPTION_ACCESS_VIOLATION_READ
+what the report's values imply: no address/value is given; the stack shows the 
+fault during UniquePtr::operator-> used by PresShell::GetRootFrame(), consistent
+with mFrameConstructor being null or already cleared.
+what was invalid but not visible at the crash line: presShell->mFrameConstructor
+(UniquePtr<nsCSSFrameConstructor>) was null even though `presShell` itself was 
+non-null.
+
+## Where it should have been established
+file: dom/events/Event.cpp
+function: mozilla::dom::Event::GetClientCoords
+line: 692
+why it fails: the function only checked `presShell` for null, but PresShell can 
+be in teardown (mIsDestroying set) and/or have already cleared mFrameConstructor
+while the pres context can still return a PresShell pointer. In that state, 
+calling GetRootFrame dereferences a null UniquePtr.
+
+## Explanation
+Event::GetOffsetCoords computes offset coordinates by first calling 
+GetClientCoords. GetClientCoords fetches a PresShell from the pres context and 
+then immediately calls presShell->GetRootFrame(). If the pres shell is being 
+destroyed or its frame constructor has already been cleared, GetRootFrame 
+dereferences mFrameConstructor and crashes.
+
+## Patch summary
+Add an early bailout in Event::GetClientCoords when the pres shell is destroying
+or has no frame constructor, returning (0,0) like the existing 
+null-presShell/rootFrame cases.
+
+## Where the patch executes
+The new guard runs immediately after `aPresContext->GetPresShell()` and before 
+the call to `presShell->GetRootFrame()`, i.e. before the condition becomes false
+is observed as a dereference crash.
+
+## Why a fix at the crash site would not work
+PresShell::GetRootFrame is an inline accessor that unconditionally dereferences 
+mFrameConstructor; adding checks there would paper over broader misuse and would
+still leave other frame-constructor callers vulnerable. The appropriate place to
+validate the pres shell is at the call site that obtained it from nsPresContext.
+
+## Plan history
+Hypothesis did not change.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: dom/events/Event.cpp:720
+source line:   if (MOZ_UNLIKELY(!frame)) {
+
+## Violated condition
+proposition: In mozilla::dom::Event::GetClientCoords, the PresShell returned by 
+aPresContext->GetPresShell() has a non-null mFrameConstructor when 
+presShell->GetRootFrame() is called.
+reported failure: EXCEPTION_ACCESS_VIOLATION_READ
+what the report's values imply: no address/value is given; the stack shows the 
+fault during UniquePtr::operator-> used by PresShell::GetRootFrame(), consistent
+with mFrameConstructor being null or already cleared.
+what was invalid but not visible at the crash line: presShell->mFrameConstructor
+(UniquePtr<nsCSSFrameConstructor>) was null even though `presShell` itself was 
+non-null.
+
+## Where it should have been established
+file: dom/events/Event.cpp
+function: mozilla::dom::Event::GetClientCoords
+line: 692
+why it fails: the function only checked `presShell` for null, but PresShell can 
+be in teardown (mIsDestroying set) and/or have already cleared mFrameConstructor
+while the pres context can still return a PresShell pointer. In that state, 
+calling GetRootFrame dereferences a null UniquePtr.
+
+## Explanation
+Event::GetOffsetCoords computes offset coordinates by first calling 
+GetClientCoords. GetClientCoords fetches a PresShell from the pres context and 
+then immediately calls presShell->GetRootFrame(). If the pres shell is being 
+destroyed or its frame constructor has already been cleared, GetRootFrame 
+dereferences mFrameConstructor and crashes.
+
+## Patch summary
+Add an early bailout in Event::GetClientCoords when the pres shell is destroying
+or has no frame constructor, returning (0,0) like the existing 
+null-presShell/rootFrame cases.
+
+## Where the patch executes
+The new guard runs immediately after `aPresContext->GetPresShell()` and before 
+the call to `presShell->GetRootFrame()`, i.e. before the condition becomes false
+is observed as a dereference crash.
+
+## Why a fix at the crash site would not work
+PresShell::GetRootFrame is an inline accessor that unconditionally dereferences 
+mFrameConstructor; adding checks there would paper over broader misuse and would
+still leave other frame-constructor callers vulnerable. The appropriate place to
+validate the pres shell is at the call site that obtained it from nsPresContext.
+
+## Plan history
+Hypothesis did not change.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 34, $0.20):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to 
+'/data/FaultLocalizationIndustry/agent_results/bug_1946461_v4chain/trajectory.js
+on'

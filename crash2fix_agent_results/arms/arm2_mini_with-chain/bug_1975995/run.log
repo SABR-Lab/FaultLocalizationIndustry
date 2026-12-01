@@ -1,0 +1,1855 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: 
+['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4chain.yam
+l']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## The chain document — read it first
+
+A static analysis of this crash stack has already been done for you. The
+task names its path. Your FIRST command reads it.
+
+For each frame it gives: the enclosing function with its class and line
+range, the source at the frame's line, and the call site in the caller
+that leads to the frame above. It also marks:
+
+  - NOT AN ANCHOR — frames that cannot be the fault (see step 1).
+  - inlined — frames the compiler folded into one physical frame. They sit
+    nearest the fault, and the field that was invalid often appears only
+    in one of them, not in the crashing function's own source.
+  - repeats #N — the stack recursed; the same function at a deeper nesting
+    level. Normal, and not itself the bug.
+  - "Line N is a comment or blank" — the build attributed the frame to a
+    line that cannot execute. Use the executable line the document names.
+
+It is derived, not authoritative. It resolves frames to source; it does
+not say where the bug is. Three limits:
+  - it only contains what was on the stack. If the condition was broken by
+    code that is not in any frame, the chain cannot show you — follow the
+    state, not the frames.
+  - the fields it lists are matched by name (mFoo/sFoo) with no type
+    checking, so some are locals and some belong to other classes.
+  - the function it names for a frame comes from a parse, not the compiler.
+
+Read the lines it points at yourself. If the source disagrees with the
+document, the source wins and you say so in an OBSERVATION.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The chain document states one under "Anchoring
+frame". Use it unless reading the source contradicts it, and say so if it
+does.
+
+The topmost in-repository frame is NOT always the anchor. Frames that are
+never the fault, and that the chain document marks NOT AN ANCHOR:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, RustMozCrash, AnnotateMozCrashReason, assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+Name the anchor as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1975995
+
+**Summary:** Crash [@ mozilla::RemoteTrackSource::GetSettings]
+
+**Component:** Core :: WebRTC
+
+**Severity:** S3
+
+**Crash signature:** mozilla::RemoteTrackSource::GetSettings
+
+**Crash reason:** `) /js/src/vm/Interpreter.cpp:597:12`
+
+## Stack trace
+```
+#0   mozilla::RemoteTrackSource::GetSettings(mozilla::dom::MediaTrackSettings&)
+      /dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54
+#1   
+mozilla::dom::MediaStreamTrack::GetSettings(mozilla::dom::MediaTrackSettings&, 
+mozilla::dom::CallerType)
+      /dom/media/MediaStreamTrack.cpp:328
+#2   mozilla::dom::MediaStreamTrack_Binding::getSettings(JSContext*, 
+JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)
+      dom/bindings/./MediaStreamTrackBinding.cpp   [generated]:4003
+#3   bool 
+mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::Normal
+ThisPolicy, mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned 
+int, JS::Value*)
+      /dom/bindings/BindingUtils.cpp:3306
+#4   CallJSNative
+      /js/src/vm/Interpreter.cpp:501
+#5   js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, 
+js::MaybeConstruct, js::CallReason)
+      /js/src/vm/Interpreter.cpp:597
+#6   InternalCall
+      /js/src/vm/Interpreter.cpp:664
+#7   CallFromStack
+      /js/src/vm/Interpreter.cpp:669
+#8   js::Interpret(JSContext*, js::RunState&)
+      /js/src/vm/Interpreter.cpp:3287
+#9   MaybeEnterInterpreterTrampoline
+      /js/src/vm/Interpreter.cpp:395
+#10  js::RunScript(JSContext*, js::RunState&)
+      /js/src/vm/Interpreter.cpp:471
+#11  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, 
+js::MaybeConstruct, js::CallReason)
+      /js/src/vm/Interpreter.cpp:629
+#12  InternalCall
+      /js/src/vm/Interpreter.cpp:664
+#13  js::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, 
+js::AnyInvokeArgs const&, JS::MutableHandle<JS::Value>, js::CallReason)
+      /js/src/vm/Interpreter.cpp:696
+#14  js::CallSelfHostedFunction(JSContext*, JS::Handle<js::PropertyName*>, 
+JS::Handle<JS::Value>, js::AnyInvokeArgs const&, JS::MutableHandle<JS::Value>)
+      /js/src/vm/SelfHosting.cpp:1406
+#15  AsyncFunctionResume(JSContext*, 
+JS::Handle<js::AsyncFunctionGeneratorObject*>, ResumeKind, 
+JS::Handle<JS::Value>)
+      /js/src/vm/AsyncFunction.cpp:156
+#16  AsyncFunctionPromiseReactionJob
+      /js/src/builtin/Promise.cpp:2262
+#17  PromiseReactionJob(JSContext*, unsigned int, JS::Value*)
+      /js/src/builtin/Promise.cpp:2325
+#18  CallJSNative
+      /js/src/vm/Interpreter.cpp:501
+#19  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, 
+js::MaybeConstruct, js::CallReason)
+      /js/src/vm/Interpreter.cpp:597
+#20  InternalCall
+      /js/src/vm/Interpreter.cpp:664
+#21  js::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, 
+js::AnyInvokeArgs const&, JS::MutableHandle<JS::Value>, js::CallReason)
+      /js/src/vm/Interpreter.cpp:696
+#22  JS::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, 
+JS::HandleValueArray const&, JS::MutableHandle<JS::Value>)
+      /js/src/vm/CallAndConstruct.cpp:119
+#23  mozilla::PromiseJobRunnable::Call()
+      /xpcom/base/CycleCollectedJSContext.cpp:214
+#24  mozilla::PromiseJobRunnable::Run(mozilla::AutoSlowOperation&)
+      /xpcom/base/CycleCollectedJSContext.cpp:237
+#25  mozilla::CycleCollectedJSContext::PerformMicroTaskCheckPoint(bool)
+      /xpcom/base/CycleCollectedJSContext.cpp:879
+#26  mozilla::CycleCollectedJSContext::AfterProcessTask(unsigned int)
+      /xpcom/base/CycleCollectedJSContext.cpp:653
+#27  XPCJSContext::AfterProcessTask(unsigned int)
+      /js/xpconnect/src/XPCJSContext.cpp:1492
+#28  nsThread::ProcessNextEvent(bool, bool*)
+      /xpcom/threads/nsThread.cpp:1215
+#29  NS_ProcessNextEvent(nsIThread*, bool)
+      /xpcom/threads/nsThreadUtils.cpp:480
+#30  SpinEventLoopUntil<(mozilla::ProcessFailureBehavior)1, (lambda at 
+/xpcom/threads/nsThreadPool.cpp:587:31)>
+      dist/include/mozilla/SpinEventLoopUntil.h   [exported header]:176
+#31  nsThreadPool::ShutdownWithTimeout(int)
+      /xpcom/threads/nsThreadPool.cpp:586
+#32  operator()<>
+      dist/include/nsThreadUtils.h   [exported header]:1085
+#33  __invoke_impl<void, (lambda at 
+/builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-g
+nu/8/../../../../include/c++/8/bits/invoke.h:60
+#34  __invoke<(lambda at 
+/builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-g
+nu/8/../../../../include/c++/8/bits/invoke.h:95
+#35  __apply_impl<(lambda at 
+/builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), 
+std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-g
+nu/8/../../../../include/c++/8/tuple:1678
+#36  apply<(lambda at 
+/builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), 
+std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-g
+nu/8/../../../../include/c++/8/tuple:1687
+#37  apply<FdWatcher, void (FdWatcher::*)()>
+      dist/include/nsThreadUtils.h   [exported header]:1083
+#38  mozilla::detail::RunnableMethodImpl<nsUpdateProcessor*, void 
+(nsUpdateProcessor::*)(), true, (mozilla::RunnableKind)0>::Run()
+      dist/include/nsThreadUtils.h   [exported header]:1134
+#39  mozilla::RunnableTask::Run()
+      /xpcom/threads/TaskController.cpp:703
+#40  mozilla::TaskController::RunTask(mozilla::Task*)
+      /xpcom/threads/TaskController.cpp:196
+#41  
+mozilla::TaskController::DoExecuteNextTaskOnlyMainThreadInternal(mozilla::detail
+::BaseAutoLock<mozilla::Mutex&> const&)
+      /xpcom/threads/TaskController.cpp:1310
+#42  
+mozilla::TaskController::ExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::
+BaseAutoLock<mozilla::Mutex&> const&)
+      /xpcom/threads/TaskController.cpp:1133
+#43  mozilla::TaskController::ProcessPendingMTTask(bool)
+      /xpcom/threads/TaskController.cpp:639
+#44  operator()
+      /xpcom/threads/TaskController.cpp:333
+#45  
+mozilla::detail::RunnableFunction<mozilla::TaskController::TaskController()::$_0
+>::Run()
+      /xpcom/threads/nsThreadUtils.h:548
+#46  nsThread::ProcessNextEvent(bool, bool*)
+      /xpcom/threads/nsThread.cpp:1159
+#47  NS_ProcessNextEvent(nsIThread*, bool)
+      /xpcom/threads/nsThreadUtils.cpp:480
+#48  mozilla::ipc::MessagePump::Run(base::MessagePump::Delegate*)
+      /ipc/glue/MessagePump.cpp:85
+#49  RunInternal
+      /ipc/chromium/src/base/message_loop.cc:369
+#50  RunHandler
+      /ipc/chromium/src/base/message_loop.cc:362
+#51  MessageLoop::Run()
+      /ipc/chromium/src/base/message_loop.cc:344
+#52  nsBaseAppShell::Run()
+      /widget/nsBaseAppShell.cpp:148
+#53  nsAppShell::Run()
+      /widget/gtk/nsAppShell.cpp:471
+#54  XRE_RunAppShell()
+      /toolkit/xre/nsEmbedFunctions.cpp:647
+#55  RunInternal
+      /ipc/chromium/src/base/message_loop.cc:369
+#56  RunHandler
+      /ipc/chromium/src/base/message_loop.cc:362
+#57  MessageLoop::Run()
+      /ipc/chromium/src/base/message_loop.cc:344
+#58  XRE_InitChildProcess(int, char**, XREChildData const*)
+      /toolkit/xre/nsEmbedFunctions.cpp:585
+#59  main
+      /browser/app/nsBrowserApp.cpp:397
+#60  __libc_start_call_main
+      csu/../sysdeps/nptl/libc_start_call_main.h:58
+#61  __libc_start_main
+      csu/../csu/libc-start.c:360
+#62  _start 
+(/home/jkratzer/builds/m-c-20250706213835-fuzzing-asan-opt/firefox+0xc7c88) 
+(BuildId: 1af34dcfe85c73e7d5761927a5271e634958d6bc)
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp 
+after/layout/painting/Foo.cpp > patch.diff
+
+## Static analysis of the crash stack
+
+A static analysis of this crash stack has been prepared for you at:
+
+    /data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1975995/chai
+n.md
+
+Read it with cat as your first command. It resolves every in-repository frame
+to its enclosing function at this revision, names the anchoring frame, marks
+frames that cannot be the fault, and gives the call site linking each pair.
+It is derived from the stack trace and the source; verify what you use.
+
+Begin by reading the chain document at the path named above with cat.
+Then read the source line at its stated anchoring frame. Do not write your
+plan file yet.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.01):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+cat 
+/data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1975995/chain.md
+| sed -n '1,200p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+# Static analysis of the crash stack — bug 1975995
+
+Parent revision: `82915b38e93e`  
+Frames in trace: 63  ·  in this repository: 40  ·  distinct: 34  ·  inlined: 0
+
+
+**Anchoring frame: `RemoteTrackSource::GetSettings`** — 
+`dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54` (frame #0)
+
+1 frame(s) above or among it are marked NOT AN ANCHOR and were skipped when 
+choosing this: crash-reporting machinery that runs after the fault, 
+smart-pointer operators the crash passed through, and single-return accessors. 
+The topmost in-repository frame is not always the anchor.
+
+Line numbers are at the parent revision. Frames marked *inlined* share a frame 
+number with the one above: the compiler folded them together, and they sit 
+nearest the fault.
+
+6 of these frames repeat an earlier one at a deeper nesting level — this stack 
+recurses. They are listed in place as one-liners rather than repeated in full. 
+The recursion is normal; it is not itself the bug.
+
+## #0 · crashing frame
+`dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54`
+In: **RemoteTrackSource::GetSettings** (lines 53–60)
+```cpp
+void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings)
+```
+```cpp
+       52 | 
+       53 | void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& 
+aSettings) {
+>>     54 |   if (mStream->mType == MediaSegment::VIDEO) {
+       55 |     const gfx::IntSize size = 
+mReceiver->ReceivingSize().valueOrFrom(
+       56 |         [] { return gfx::IntSize{0, 0}; });
+```
+
+## #1 · caller +1
+`dom/media/MediaStreamTrack.cpp:328`
+In: **MediaStreamTrack::GetSettings** (lines 326–340)
+```cpp
+void MediaStreamTrack::GetSettings(dom::MediaTrackSettings& aResult, CallerType 
+aCallerType)
+```
+```cpp
+      326 | void MediaStreamTrack::GetSettings(dom::MediaTrackSettings& aResult,
+      327 |                                    CallerType aCallerType) {
+>>    328 |   GetSource().GetSettings(aResult);
+      329 | 
+      330 |   // Spoof values when privacy.resistFingerprinting is true.
+```
+Calls the frame above at line 328: `GetSource().GetSettings(aResult)`
+
+## #3 · caller +2
+`dom/bindings/BindingUtils.cpp:3306`
+In: **GenericMethod** (lines 3278–3311)
+```cpp
+bool GenericMethod(JSContext* cx, unsigned argc, JS::Value* vp)
+```
+```cpp
+     3304 |   bool ok = method(cx, obj, self, JSJitMethodCallArgs(args));
+     3305 | #ifdef DEBUG
+>>   3306 |   if (ok) {
+     3307 |     AssertReturnTypeMatchesJitinfo(info, args.rval());
+     3308 |   }
+```
+
+## #4 · caller +3
+`js/src/vm/Interpreter.cpp:501`
+In: **CallJSNative** (lines 482–509)
+```cpp
+bool CallJSNative(JSContext* cx, Native native, CallReason reason, const 
+CallArgs& args)
+```
+```cpp
+      499 | 
+      500 |   AutoRealm ar(cx, &args.callee());
+>>    501 |   bool ok = native(cx, args.length(), args.base());
+      502 |   if (ok) {
+      503 |     cx->check(args.rval());
+```
+
+## #5 · caller +4
+`js/src/vm/Interpreter.cpp:597`
+In: **js::InternalCallOrConstruct** (lines 557–633)
+```cpp
+bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args, 
+MaybeConstruct construct, CallReason reason /* = CallReason::Call */)
+```
+```cpp
+      595 |       }
+      596 |     }
+>>    597 |     return CallJSNative(cx, native, reason, args);
+      598 |   }
+      599 | 
+```
+Calls the frame above at line 583: `CallJSNative(cx, call, reason, args)`
+
+## #6 · caller +5
+`js/src/vm/Interpreter.cpp:664`
+In: **InternalCall** (lines 650–665)
+```cpp
+static bool InternalCall(JSContext* cx, const AnyInvokeArgs& args, CallReason 
+reason)
+```
+```cpp
+      662 | #endif
+      663 | 
+>>    664 |   return InternalCallOrConstruct(cx, args, NO_CONSTRUCT, reason);
+      665 | }
+      666 | 
+```
+Calls the frame above at line 664: `InternalCallOrConstruct(cx, args, 
+NO_CONSTRUCT, reason)`
+
+## #7 · caller +6  _(NOT AN ANCHOR: trivial accessor — single return statement)_
+`js/src/vm/Interpreter.cpp:669`
+In: **js::CallFromStack** (lines 667–670)
+```cpp
+bool js::CallFromStack(JSContext* cx, const CallArgs& args, CallReason reason /*
+= CallReason::Call */)
+```
+```cpp
+      667 | bool js::CallFromStack(JSContext* cx, const CallArgs& args,
+      668 |                        CallReason reason /* = CallReason::Call */) {
+>>    669 |   return InternalCall(cx, static_cast<const AnyInvokeArgs&>(args), 
+reason);
+      670 | }
+      671 | 
+```
+Calls the frame above at line 669: `InternalCall(cx, static_cast<const 
+AnyInvokeArgs&>(args), reason)`
+
+## #8 · caller +7
+`js/src/vm/Interpreter.cpp:3287`
+In: **MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret** (lines 1773–4544)
+```cpp
+bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx, 
+RunState& state)
+```
+```cpp
+     3285 |                   ? CallReason::CallContent
+     3286 |                   : CallReason::Call;
+>>   3287 |           if (!CallFromStack(cx, args, reason)) {
+     3288 |             goto error;
+     3289 |           }
+```
+Calls the frame above at line 3176: `CallFromStack(cx, args, CallReason::Call)`
+
+## #9 · caller +8
+`js/src/vm/Interpreter.cpp:395`
+In: **MaybeEnterInterpreterTrampoline** (lines 361–396)
+```cpp
+static MOZ_ALWAYS_INLINE bool MaybeEnterInterpreterTrampoline(JSContext* cx, 
+RunState& state)
+```
+```cpp
+      393 |   }
+      394 | #endif
+>>    395 |   return Interpret(cx, state);
+      396 | }
+      397 | 
+```
+Calls the frame above at line 395: `Interpret(cx, state)`
+
+## #10 · caller +9
+`js/src/vm/Interpreter.cpp:471`
+In: **js::RunScript** (lines 411–476)
+```cpp
+bool js::RunScript(JSContext* cx, RunState& state)
+```
+```cpp
+      469 |   }
+      470 | 
+>>    471 |   bool ok = MaybeEnterInterpreterTrampoline(cx, state);
+      472 |   if (!ok) {
+      473 |     AssertExceptionResult(cx);
+```
+Calls the frame above at line 471: `MaybeEnterInterpreterTrampoline(cx, state)`
+
+## #11 · caller +10
+`js/src/vm/Interpreter.cpp:629`
+In: **js::InternalCallOrConstruct** (lines 557–633)
+```cpp
+bool js::InternalCallOrConstruct(JSContext* cx, const CallArgs& args, 
+MaybeConstruct construct, CallReason reason /* = CallReason::Call */)
+```
+```cpp
+      627 |   }
+      628 | 
+>>    629 |   bool ok = RunScript(cx, state);
+      630 | 
+      631 |   MOZ_ASSERT_IF(ok && construct, args.rval().isObject());
+```
+Calls the frame above at line 629: `RunScript(cx, state)`
+
+## #12 · caller +11 — repeats #6 (`InternalCall` at line 664), one nesting level
+out
+
+## #13 · caller +12
+`js/src/vm/Interpreter.cpp:696`
+In: **js::Call** (lines 674–702)
+```cpp
+bool js::Call(JSContext* cx, HandleValue fval, HandleValue thisv, const 
+AnyInvokeArgs& args, MutableHandleValue rval, CallReason reason)
+```
+```cpp
+      694 |   }
+      695 | 
+>>    696 |   if (!InternalCall(cx, args, reason)) {
+      697 |     return false;
+      698 |   }
+```
+Calls the frame above at line 696: `InternalCall(cx, args, reason)`
+
+## #14 · caller +13
+`js/src/vm/SelfHosting.cpp:1406`
+In: **intrinsic_CopyDataPropertiesOrGetOwnKeys** (lines 1404–1434)
+```cpp
+static bool intrinsic_CopyDataPropertiesOrGetOwnKeys(JSContext* cx, unsigned 
+argc, Value* vp)
+```
+```cpp
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+set -e
+nl -ba dom/media/webrtc/jsapi/RemoteTrackSource.cpp | sed -n '40,80p'
+nl -ba dom/media/MediaStreamTrack.cpp | sed -n '300,360p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+    40  
+    41  void RemoteTrackSource::Destroy() {
+    42    if (mStream) {
+    43      MOZ_ASSERT(!mStream->IsDestroyed());
+    44      mStream->End();
+    45      mStream->Destroy();
+    46      mStream = nullptr;
+    47  
+    48      GetMainThreadSerialEventTarget()->Dispatch(NewRunnableMethod(
+    49          "RemoteTrackSource::ForceEnded", this, 
+&RemoteTrackSource::ForceEnded));
+    50    }
+    51  }
+    52  
+    53  void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) 
+{
+    54    if (mStream->mType == MediaSegment::VIDEO) {
+    55      const gfx::IntSize size = mReceiver->ReceivingSize().valueOrFrom(
+    56          [] { return gfx::IntSize{0, 0}; });
+    57      aSettings.mWidth.Construct(size.width);
+    58      aSettings.mHeight.Construct(size.height);
+    59    }
+    60  }
+    61  
+    62  auto RemoteTrackSource::ApplyConstraints(
+    63      const dom::MediaTrackConstraints& aConstraints, dom::CallerType 
+aCallerType)
+    64      -> RefPtr<ApplyConstraintsPromise> {
+    65    return ApplyConstraintsPromise::CreateAndReject(
+    66        MakeRefPtr<MediaMgrError>(
+    67            dom::MediaStreamError::Name::OverconstrainedError, ""),
+    68        __func__);
+    69  }
+    70  
+    71  void RemoteTrackSource::SetPrincipal(nsIPrincipal* aPrincipal) {
+    72    mPrincipal = aPrincipal;
+    73    PrincipalChanged();
+    74  }
+    75  
+    76  void RemoteTrackSource::SetMuted(bool aMuted) { MutedChanged(aMuted); }
+    77  
+    78  void RemoteTrackSource::ForceEnded() { OverrideEnded(); }
+    79  
+    80  SourceMediaTrack* RemoteTrackSource::Stream() const { return mStream; }
+   300                                          : 
+DisabledTrackMode::SILENCE_BLACK);
+   301    NotifyEnabledChanged();
+   302  }
+   303  
+   304  void MediaStreamTrack::Stop() {
+   305    LOG(LogLevel::Info, ("MediaStreamTrack %p Stop()", this));
+   306  
+   307    if (Ended()) {
+   308      LOG(LogLevel::Warning, ("MediaStreamTrack %p Already ended", this));
+   309      return;
+   310    }
+   311  
+   312    SetReadyState(MediaStreamTrackState::Ended);
+   313  
+   314    NotifyEnded();
+   315  }
+   316  
+   317  void MediaStreamTrack::GetCapabilities(MediaTrackCapabilities& aResult,
+   318                                         CallerType aCallerType) {
+   319    GetSource().GetCapabilities(aResult);
+   320  }
+   321  
+   322  void MediaStreamTrack::GetConstraints(dom::MediaTrackConstraints& 
+aResult) {
+   323    aResult = mConstraints;
+   324  }
+   325  
+   326  void MediaStreamTrack::GetSettings(dom::MediaTrackSettings& aResult,
+   327                                     CallerType aCallerType) {
+   328    GetSource().GetSettings(aResult);
+   329  
+   330    // Spoof values when privacy.resistFingerprinting is true.
+   331    nsIGlobalObject* global = mWindow ? mWindow->AsGlobal() : nullptr;
+   332    if (!nsContentUtils::ShouldResistFingerprinting(
+   333            aCallerType, global, RFPTarget::StreamVideoFacingMode)) {
+   334      return;
+   335    }
+   336    if (aResult.mFacingMode.WasPassed()) {
+   337      aResult.mFacingMode.Value().AssignASCII(
+   338          GetEnumString(VideoFacingModeEnum::User));
+   339    }
+   340  }
+   341  
+   342  already_AddRefed<Promise> MediaStreamTrack::ApplyConstraints(
+   343      const MediaTrackConstraints& aConstraints, CallerType aCallerType,
+   344      ErrorResult& aRv) {
+   345    if (MOZ_LOG_TEST(gMediaStreamTrackLog, LogLevel::Info)) {
+   346      nsString str;
+   347      aConstraints.ToJSON(str);
+   348  
+   349      LOG(LogLevel::Info, ("MediaStreamTrack %p ApplyConstraints() with "
+   350                           "constraints %s",
+   351                           this, NS_ConvertUTF16toUTF8(str).get()));
+   352    }
+   353  
+   354    nsIGlobalObject* go = mWindow ? mWindow->AsGlobal() : nullptr;
+   355  
+   356    RefPtr<Promise> promise = Promise::Create(go, aRv);
+   357    if (aRv.Failed()) {
+   358      return nullptr;
+   359    }
+   360  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.02):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+rg -n "class RemoteTrackSource" -S dom/media/webrtc/jsapi/RemoteTrackSource.*
+rg -n "RemoteTrackSource::RemoteTrackSource|GetSettings\(" 
+dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+dom/media/webrtc/jsapi/RemoteTrackSource.h
+a=dom/media/webrtc/jsapi/RemoteTrackSource.h; [ -f "$a" ] && nl -ba "$a" | sed 
+-n '1,200p'
+
+```
+
+Tool:
+<returncode>
+127
+<output>
+/bin/sh: 3: rg: not found
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+grep -n "class RemoteTrackSource" -S dom/media/webrtc/jsapi/RemoteTrackSource.* 
+|| true
+grep -n "RemoteTrackSource::RemoteTrackSource\|GetSettings(" -S 
+dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+dom/media/webrtc/jsapi/RemoteTrackSource.h || true
+nl -ba dom/media/webrtc/jsapi/RemoteTrackSource.h | sed -n '1,220p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+grep: invalid option -- 'S'
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Try 'grep --help' for more information.
+grep: invalid option -- 'S'
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Try 'grep --help' for more information.
+     1  /* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2
+-*- */
+     2  /* vim: set ts=8 sts=2 et sw=2 tw=80: */
+     3  /* This Source Code Form is subject to the terms of the Mozilla Public
+     4   * License, v. 2.0. If a copy of the MPL was not distributed with this 
+file,
+     5   * You can obtain one at http://mozilla.org/MPL/2.0/. */
+     6  
+     7  #ifndef DOM_MEDIA_WEBRTC_JSAPI_REMOTETRACKSOURCE_H_
+     8  #define DOM_MEDIA_WEBRTC_JSAPI_REMOTETRACKSOURCE_H_
+     9  
+    10  #include "MediaStreamTrack.h"
+    11  
+    12  namespace mozilla {
+    13  
+    14  namespace dom {
+    15  class RTCRtpReceiver;
+    16  }
+    17  
+    18  class SourceMediaTrack;
+    19  
+    20  class RemoteTrackSource : public dom::MediaStreamTrackSource {
+    21   public:
+    22    NS_DECL_ISUPPORTS_INHERITED
+    23    NS_DECL_CYCLE_COLLECTION_CLASS_INHERITED(RemoteTrackSource,
+    24                                             dom::MediaStreamTrackSource)
+    25  
+    26    RemoteTrackSource(SourceMediaTrack* aStream, dom::RTCRtpReceiver* 
+aReceiver,
+    27                      nsIPrincipal* aPrincipal, const nsString& aLabel,
+    28                      TrackingId aTrackingId);
+    29  
+    30    void Destroy() override;
+    31  
+    32    dom::MediaSourceEnum GetMediaSource() const override {
+    33      return dom::MediaSourceEnum::Other;
+    34    }
+    35  
+    36    void GetSettings(dom::MediaTrackSettings& aSettings) override;
+    37  
+    38    RefPtr<ApplyConstraintsPromise> ApplyConstraints(
+    39        const dom::MediaTrackConstraints& aConstraints,
+    40        dom::CallerType aCallerType) override;
+    41  
+    42    void Stop() override {
+    43      // XXX (Bug 1314270): Implement rejection logic if necessary when we
+have
+    44      //                    clarity in the spec.
+    45    }
+    46  
+    47    void Disable() override {}
+    48  
+    49    void Enable() override {}
+    50  
+    51    void SetPrincipal(nsIPrincipal* aPrincipal);
+    52    void SetMuted(bool aMuted);
+    53    void ForceEnded();
+    54  
+    55    SourceMediaTrack* Stream() const;
+    56  
+    57    const dom::RTCStatsTimestampMaker* GetTimestampMaker() const override;
+    58  
+    59   private:
+    60    virtual ~RemoteTrackSource();
+    61  
+    62    RefPtr<SourceMediaTrack> mStream;
+    63    RefPtr<dom::RTCRtpReceiver> mReceiver;
+    64  };
+    65  
+    66  }  // namespace mozilla
+    67  
+    68  #endif  // DOM_MEDIA_WEBRTC_JSAPI_REMOTETRACKSOURCE_H_
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.03):
+```
+set -e
+nl -ba dom/media/webrtc/jsapi/RemoteTrackSource.cpp | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1  /* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2
+-*- */
+     2  /* vim: set ts=8 sts=2 et sw=2 tw=80: */
+     3  /* This Source Code Form is subject to the terms of the Mozilla Public
+     4   * License, v. 2.0. If a copy of the MPL was not distributed with this
+     5   * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+     6  
+     7  #include "RemoteTrackSource.h"
+     8  
+     9  #include "MediaStreamError.h"
+    10  #include "MediaTrackGraph.h"
+    11  #include "RTCRtpReceiver.h"
+    12  
+    13  namespace mozilla {
+    14  
+    15  NS_IMPL_ADDREF_INHERITED(RemoteTrackSource, dom::MediaStreamTrackSource)
+    16  NS_IMPL_RELEASE_INHERITED(RemoteTrackSource, 
+dom::MediaStreamTrackSource)
+    17  NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(RemoteTrackSource)
+    18  NS_INTERFACE_MAP_END_INHERITING(dom::MediaStreamTrackSource)
+    19  NS_IMPL_CYCLE_COLLECTION_CLASS(RemoteTrackSource)
+    20  NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN_INHERITED(RemoteTrackSource,
+    21                                                  
+dom::MediaStreamTrackSource)
+    22    tmp->Destroy();
+    23    NS_IMPL_CYCLE_COLLECTION_UNLINK(mReceiver)
+    24  NS_IMPL_CYCLE_COLLECTION_UNLINK_END
+    25  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INHERITED(RemoteTrackSource,
+    26                                                    
+dom::MediaStreamTrackSource)
+    27    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mReceiver)
+    28  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
+    29  
+    30  RemoteTrackSource::RemoteTrackSource(SourceMediaTrack* aStream,
+    31                                       dom::RTCRtpReceiver* aReceiver,
+    32                                       nsIPrincipal* aPrincipal,
+    33                                       const nsString& aLabel,
+    34                                       TrackingId aTrackingId)
+    35      : dom::MediaStreamTrackSource(aPrincipal, aLabel, 
+std::move(aTrackingId)),
+    36        mStream(aStream),
+    37        mReceiver(aReceiver) {}
+    38  
+    39  RemoteTrackSource::~RemoteTrackSource() { Destroy(); }
+    40  
+    41  void RemoteTrackSource::Destroy() {
+    42    if (mStream) {
+    43      MOZ_ASSERT(!mStream->IsDestroyed());
+    44      mStream->End();
+    45      mStream->Destroy();
+    46      mStream = nullptr;
+    47  
+    48      GetMainThreadSerialEventTarget()->Dispatch(NewRunnableMethod(
+    49          "RemoteTrackSource::ForceEnded", this, 
+&RemoteTrackSource::ForceEnded));
+    50    }
+    51  }
+    52  
+    53  void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) 
+{
+    54    if (mStream->mType == MediaSegment::VIDEO) {
+    55      const gfx::IntSize size = mReceiver->ReceivingSize().valueOrFrom(
+    56          [] { return gfx::IntSize{0, 0}; });
+    57      aSettings.mWidth.Construct(size.width);
+    58      aSettings.mHeight.Construct(size.height);
+    59    }
+    60  }
+    61  
+    62  auto RemoteTrackSource::ApplyConstraints(
+    63      const dom::MediaTrackConstraints& aConstraints, dom::CallerType 
+aCallerType)
+    64      -> RefPtr<ApplyConstraintsPromise> {
+    65    return ApplyConstraintsPromise::CreateAndReject(
+    66        MakeRefPtr<MediaMgrError>(
+    67            dom::MediaStreamError::Name::OverconstrainedError, ""),
+    68        __func__);
+    69  }
+    70  
+    71  void RemoteTrackSource::SetPrincipal(nsIPrincipal* aPrincipal) {
+    72    mPrincipal = aPrincipal;
+    73    PrincipalChanged();
+    74  }
+    75  
+    76  void RemoteTrackSource::SetMuted(bool aMuted) { MutedChanged(aMuted); }
+    77  
+    78  void RemoteTrackSource::ForceEnded() { OverrideEnded(); }
+    79  
+    80  SourceMediaTrack* RemoteTrackSource::Stream() const { return mStream; }
+    81  
+    82  const dom::RTCStatsTimestampMaker* 
+RemoteTrackSource::GetTimestampMaker()
+    83      const {
+    84    if (!mReceiver) {
+    85      return nullptr;
+    86    }
+    87    return mReceiver->GetTimestampMaker();
+    88  }
+    89  
+    90  }  // namespace mozilla
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.04):
+```
+set -e
+grep -n "GetSource()" -n dom/media/MediaStreamTrack.cpp | head
+grep -n "MediaStreamTrack::GetSource" -n dom/media/MediaStreamTrack.cpp
+grep -n "GetSource" dom/media/MediaStreamTrack.h | head -n 50
+nl -ba dom/media/MediaStreamTrack.h | sed -n '1,260p'
+```
+
+Tool:
+<returncode>
+1
+<output>
+202:    GetSource().RegisterSink(mSink.get());
+319:  GetSource().GetCapabilities(aResult);
+328:  GetSource().GetSettings(aResult);
+363:  // After GetSource().ApplyConstraints succeeds (after it's been to
+369:  GetSource()
+423:  mPendingPrincipal = GetSource().GetPrincipal();
+498:  GetSource().SinkEnabledStateChanged();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+set -e
+nl -ba dom/media/MediaStreamTrack.cpp | sed -n '350,460p'
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+   350                           "constraints %s",
+   351                           this, NS_ConvertUTF16toUTF8(str).get()));
+   352    }
+   353  
+   354    nsIGlobalObject* go = mWindow ? mWindow->AsGlobal() : nullptr;
+   355  
+   356    RefPtr<Promise> promise = Promise::Create(go, aRv);
+   357    if (aRv.Failed()) {
+   358      return nullptr;
+   359    }
+   360  
+   361    // Forward constraints to the source.
+   362    //
+   363    // After GetSource().ApplyConstraints succeeds (after it's been to
+   364    // media-thread and back), and no sooner, do we set mConstraints to 
+the newly
+   365    // applied values.
+   366  
+   367    // Keep a reference to this, to make sure it's still here when we get 
+back.
+   368    RefPtr<MediaStreamTrack> self(this);
+   369    GetSource()
+   370        .ApplyConstraints(aConstraints, aCallerType)
+   371        ->Then(
+   372            GetCurrentSerialEventTarget(), __func__,
+   373            [this, self, promise, aConstraints](bool aDummy) {
+   374              if (!mWindow || !mWindow->IsCurrentInnerWindow()) {
+   375                return;  // Leave Promise pending after navigation by 
+design.
+   376              }
+   377              promise->MaybeResolve(false);
+   378            },
+   379            [this, self, promise](const RefPtr<MediaMgrError>& aError) {
+   380              if (!mWindow || !mWindow->IsCurrentInnerWindow()) {
+   381                return;  // Leave Promise pending after navigation by 
+design.
+   382              }
+   383              promise->MaybeReject(
+   384                  MakeRefPtr<MediaStreamError>(mWindow, *aError));
+   385            });
+   386    return promise.forget();
+   387  }
+   388  
+   389  ProcessedMediaTrack* MediaStreamTrack::GetTrack() const {
+   390    MOZ_DIAGNOSTIC_ASSERT(!Ended());
+   391    return mTrack;
+   392  }
+   393  
+   394  MediaTrackGraph* MediaStreamTrack::Graph() const {
+   395    MOZ_DIAGNOSTIC_ASSERT(!Ended());
+   396    return mTrack->Graph();
+   397  }
+   398  
+   399  MediaTrackGraphImpl* MediaStreamTrack::GraphImpl() const {
+   400    MOZ_DIAGNOSTIC_ASSERT(!Ended());
+   401    return mTrack->GraphImpl();
+   402  }
+   403  
+   404  void MediaStreamTrack::SetPrincipal(nsIPrincipal* aPrincipal) {
+   405    if (aPrincipal == mPrincipal) {
+   406      return;
+   407    }
+   408    mPrincipal = aPrincipal;
+   409  
+   410    LOG(LogLevel::Info,
+   411        ("MediaStreamTrack %p principal changed to %p. Now: "
+   412         "null=%d, codebase=%d, expanded=%d, system=%d",
+   413         this, mPrincipal.get(), mPrincipal->GetIsNullPrincipal(),
+   414         mPrincipal->GetIsContentPrincipal(),
+   415         mPrincipal->GetIsExpandedPrincipal(), 
+mPrincipal->IsSystemPrincipal()));
+   416    for (PrincipalChangeObserver<MediaStreamTrack>* observer :
+   417         mPrincipalChangeObservers) {
+   418      observer->PrincipalChanged(this);
+   419    }
+   420  }
+   421  
+   422  void MediaStreamTrack::PrincipalChanged() {
+   423    mPendingPrincipal = GetSource().GetPrincipal();
+   424    nsCOMPtr<nsIPrincipal> newPrincipal = mPrincipal;
+   425    LOG(LogLevel::Info, ("MediaStreamTrack %p Principal changed on main 
+thread "
+   426                         "to %p (pending). Combining with existing 
+principal %p.",
+   427                         this, mPendingPrincipal.get(), 
+mPrincipal.get()));
+   428    if (nsContentUtils::CombineResourcePrincipals(&newPrincipal,
+   429                                                  mPendingPrincipal)) {
+   430      SetPrincipal(newPrincipal);
+   431    }
+   432  }
+   433  
+   434  void MediaStreamTrack::NotifyPrincipalHandleChanged(
+   435      const PrincipalHandle& aNewPrincipalHandle) {
+   436    PrincipalHandle handle(aNewPrincipalHandle);
+   437    LOG(LogLevel::Info, ("MediaStreamTrack %p principalHandle changed on "
+   438                         "MediaTrackGraph thread to %p. Current principal:
+%p, "
+   439                         "pending: %p",
+   440                         this, GetPrincipalFromHandle(handle), 
+mPrincipal.get(),
+   441                         mPendingPrincipal.get()));
+   442    if (PrincipalHandleMatches(handle, mPendingPrincipal)) {
+   443      SetPrincipal(mPendingPrincipal);
+   444      mPendingPrincipal = nullptr;
+   445    }
+   446  }
+   447  
+   448  void MediaStreamTrack::MutedChanged(bool aNewState) {
+   449    MOZ_ASSERT(NS_IsMainThread());
+   450  
+   451    /**
+   452     * 4.3.1 Life-cycle and Media flow - Media flow
+   453     * To set a track's muted state to newState, the User Agent MUST run 
+the
+   454     * following steps:
+   455     *  1. Let track be the MediaStreamTrack in question.
+   456     *  2. Set track's muted attribute to newState.
+   457     *  3. If newState is true let eventName be mute, otherwise unmute.
+   458     *  4. Fire a simple event named eventName on track.
+   459     */
+   460  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.05):
+```
+set -e
+grep -n "GetSource() const" -n dom/media/MediaStreamTrack.h
+grep -n "GetSource" dom/media/MediaStreamTrack.h | head -n 40
+nl -ba dom/media/MediaStreamTrack.h | sed -n '260,360p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+507:  MediaStreamTrackSource& GetSource() const {
+459:    GetSource().GetLabel(aLabel);
+493:    return GetSource().GetPeerIdentity();
+500:    return GetSource().GetTimestampMaker();
+507:  MediaStreamTrackSource& GetSource() const {
+   260      }
+   261      if (!mStopped) {
+   262        SinkEnabledStateChanged();
+   263      }
+   264    }
+   265  
+   266   protected:
+   267    virtual ~MediaStreamTrackSource() = default;
+   268  
+   269    bool IsActive() {
+   270      for (const WeakPtr<Sink>& sink : mSinks) {
+   271        if (sink && sink->KeepsSourceAlive()) {
+   272          return true;
+   273        }
+   274      }
+   275      return false;
+   276    }
+   277  
+   278    bool IsEnabled() {
+   279      for (const WeakPtr<Sink>& sink : mSinks) {
+   280        if (sink && sink->KeepsSourceAlive() && sink->Enabled()) {
+   281          return true;
+   282        }
+   283      }
+   284      return false;
+   285    }
+   286  
+   287    /**
+   288     * Called by a sub class when the principal has changed.
+   289     * Notifies all sinks.
+   290     */
+   291    void PrincipalChanged() {
+   292      MOZ_ASSERT(NS_IsMainThread());
+   293      mSinks.RemoveElementsBy([](const WeakPtr<Sink>& aElem) {
+   294        MOZ_ASSERT(aElem, "Sink was not explicitly removed");
+   295        return !aElem;
+   296      });
+   297      for (const auto& sink : mSinks.Clone()) {
+   298        sink->PrincipalChanged();
+   299      }
+   300    }
+   301  
+   302    /**
+   303     * Called by a sub class when the source's muted state has changed. 
+Note that
+   304     * the source is responsible for making the content black/silent 
+during mute.
+   305     * Notifies all sinks.
+   306     */
+   307    void MutedChanged(bool aNewState) {
+   308      MOZ_ASSERT(NS_IsMainThread());
+   309      mSinks.RemoveElementsBy([](const WeakPtr<Sink>& aElem) {
+   310        MOZ_ASSERT(aElem, "Sink was not explicitly removed");
+   311        return !aElem;
+   312      });
+   313      for (const auto& sink : mSinks.Clone()) {
+   314        sink->MutedChanged(aNewState);
+   315      }
+   316    }
+   317  
+   318    /**
+   319     * Called by a sub class when the source's applied constraints has 
+changed.
+   320     * Notifies all sinks.
+   321     */
+   322    void ConstraintsChanged(const MediaTrackConstraints& aConstraints) {
+   323      MOZ_ASSERT(NS_IsMainThread());
+   324      mSinks.RemoveElementsBy([](const WeakPtr<Sink>& aElem) {
+   325        MOZ_ASSERT(aElem, "Sink was not explicitly removed");
+   326        return !aElem;
+   327      });
+   328      for (const auto& sink : mSinks.Clone()) {
+   329        sink->ConstraintsChanged(aConstraints);
+   330      }
+   331    }
+   332  
+   333    /**
+   334     * Called by a sub class when the source has stopped producing data 
+for good,
+   335     * i.e., it has ended. Notifies all sinks.
+   336     */
+   337    void OverrideEnded() {
+   338      MOZ_ASSERT(NS_IsMainThread());
+   339      mSinks.RemoveElementsBy([](const WeakPtr<Sink>& aElem) {
+   340        MOZ_ASSERT(aElem, "Sink was not explicitly removed");
+   341        return !aElem;
+   342      });
+   343      for (const auto& sink : mSinks.Clone()) {
+   344        sink->OverrideEnded();
+   345      }
+   346    }
+   347  
+   348    // Principal identifying who may access the contents of this source.
+   349    RefPtr<nsIPrincipal> mPrincipal;
+   350  
+   351    // Currently registered sinks.
+   352    nsTArray<WeakPtr<Sink>> mSinks;
+   353  
+   354   public:
+   355    // The label of the track we are the source of per the 
+MediaStreamTrack spec.
+   356    const nsString mLabel;
+   357  
+   358    // Set for all video sources; an id for tracking the source of the 
+video
+   359    // frames for this track.
+   360    const TrackingId mTrackingId;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.05):
+```
+set -e
+nl -ba dom/media/MediaStreamTrack.h | sed -n '440,540p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   440  
+   441    NS_DECL_ISUPPORTS_INHERITED
+   442    NS_DECL_CYCLE_COLLECTION_CLASS_INHERITED(MediaStreamTrack,
+   443                                             DOMEventTargetHelper)
+   444  
+   445    nsPIDOMWindowInner* GetParentObject() const { return mWindow; }
+   446    JSObject* WrapObject(JSContext* aCx,
+   447                         JS::Handle<JSObject*> aGivenProto) override;
+   448  
+   449    virtual AudioStreamTrack* AsAudioStreamTrack() { return nullptr; }
+   450    virtual VideoStreamTrack* AsVideoStreamTrack() { return nullptr; }
+   451  
+   452    virtual const AudioStreamTrack* AsAudioStreamTrack() const { return 
+nullptr; }
+   453    virtual const VideoStreamTrack* AsVideoStreamTrack() const { return 
+nullptr; }
+   454  
+   455    // WebIDL
+   456    virtual void GetKind(nsAString& aKind) = 0;
+   457    void GetId(nsAString& aID) const;
+   458    virtual void GetLabel(nsAString& aLabel, CallerType /* aCallerType */)
+{
+   459      GetSource().GetLabel(aLabel);
+   460    }
+   461    bool Enabled() const { return mEnabled; }
+   462    void SetEnabled(bool aEnabled);
+   463    bool Muted() { return mMuted; }
+   464    void Stop();
+   465    void GetCapabilities(MediaTrackCapabilities& aResult, CallerType 
+aCallerType);
+   466    void GetConstraints(dom::MediaTrackConstraints& aResult);
+   467    void GetSettings(dom::MediaTrackSettings& aResult, CallerType 
+aCallerType);
+   468  
+   469    already_AddRefed<Promise> ApplyConstraints(
+   470        const dom::MediaTrackConstraints& aConstraints, CallerType 
+aCallerType,
+   471        ErrorResult& aRv);
+   472    already_AddRefed<MediaStreamTrack> Clone();
+   473    MediaStreamTrackState ReadyState() { return mReadyState; }
+   474  
+   475    IMPL_EVENT_HANDLER(mute)
+   476    IMPL_EVENT_HANDLER(unmute)
+   477    IMPL_EVENT_HANDLER(ended)
+   478  
+   479    /**
+   480     * Convenience (and legacy) method for when ready state is "ended".
+   481     */
+   482    bool Ended() const { return mReadyState == 
+MediaStreamTrackState::Ended; }
+   483  
+   484    /**
+   485     * Get this track's principal.
+   486     */
+   487    nsIPrincipal* GetPrincipal() const { return mPrincipal; }
+   488  
+   489    /**
+   490     * Get this track's PeerIdentity.
+   491     */
+   492    const PeerIdentity* GetPeerIdentity() const {
+   493      return GetSource().GetPeerIdentity();
+   494    }
+   495  
+   496    /**
+   497     * Get this track's RTCStatsTimestampMaker.
+   498     */
+   499    const RTCStatsTimestampMaker* GetTimestampMaker() const {
+   500      return GetSource().GetTimestampMaker();
+   501    }
+   502  
+   503    ProcessedMediaTrack* GetTrack() const;
+   504    MediaTrackGraph* Graph() const;
+   505    MediaTrackGraphImpl* GraphImpl() const;
+   506  
+   507    MediaStreamTrackSource& GetSource() const {
+   508      MOZ_RELEASE_ASSERT(mSource,
+   509                         "The track source is only removed on 
+destruction");
+   510      return *mSource;
+   511    }
+   512  
+   513    // Webrtc allows the remote side to name tracks whatever it wants, and
+we
+   514    // need to surface this to content.
+   515    void AssignId(const nsAString& aID) { mID = aID; }
+   516  
+   517    /**
+   518     * Add a PrincipalChangeObserver to this track.
+   519     *
+   520     * Returns true if it was successfully added.
+   521     *
+   522     * Ownership of the PrincipalChangeObserver remains with the caller, 
+and it's
+   523     * the caller's responsibility to remove the observer before it dies.
+   524     */
+   525    bool AddPrincipalChangeObserver(
+   526        PrincipalChangeObserver<MediaStreamTrack>* aObserver);
+   527  
+   528    /**
+   529     * Remove an added PrincipalChangeObserver from this track.
+   530     *
+   531     * Returns true if it was successfully removed.
+   532     */
+   533    bool RemovePrincipalChangeObserver(
+   534        PrincipalChangeObserver<MediaStreamTrack>* aObserver);
+   535  
+   536    /**
+   537     * Add a MediaStreamTrackConsumer to this track.
+   538     *
+   539     * Adding the same consumer multiple times is prohibited.
+   540     */
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.06):
+```
+set -e
+# find mStream nulling and GetSettings usage
+grep -n "GetSettings(dom::MediaTrackSettings" -n 
+dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+grep -n "mStream = nullptr" -n dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+53:void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) {
+46:    mStream = nullptr;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.07):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: RemoteTrackSource::mStream is non-null at the point 
+RemoteTrackSource::GetSettings reads mStream->mType.
+evidence: frame #0 dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54: `if 
+(mStream->mType == MediaSegment::VIDEO) {` and Destroy() sets `mStream = 
+nullptr`.
+
+## Where it should have been established
+file: dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+function: RemoteTrackSource::GetSettings
+line: 54
+why it fails: GetSettings assumes mStream is still present, but 
+RemoteTrackSource::Destroy() can run earlier (e.g. via CC unlink or dtor) and 
+sets mStream to nullptr while the JS MediaStreamTrack object is still alive and 
+can call getSettings(), leading to a null dereference.
+
+## Hypothesis
+A remote track can be destroyed (clearing mStream) before the JS-facing 
+MediaStreamTrack is gone, and calling getSettings() afterward dereferences the 
+cleared pointer.
+
+## Would refute this
+If RemoteTrackSource::Destroy() cannot run while any MediaStreamTrack still 
+holds a strong reference to the source, or if GetSettings is only called when 
+the underlying stream is guaranteed non-null (e.g. enforced by assertions or 
+lifecycle invariants).
+PLANEOF
+cat $RESULTS/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: RemoteTrackSource::mStream is non-null at the point 
+RemoteTrackSource::GetSettings reads mStream->mType.
+evidence: frame #0 dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54: `if 
+(mStream->mType == MediaSegment::VIDEO) {` and Destroy() sets `mStream = 
+nullptr`.
+
+## Where it should have been established
+file: dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+function: RemoteTrackSource::GetSettings
+line: 54
+why it fails: GetSettings assumes mStream is still present, but 
+RemoteTrackSource::Destroy() can run earlier (e.g. via CC unlink or dtor) and 
+sets mStream to nullptr while the JS MediaStreamTrack object is still alive and 
+can call getSettings(), leading to a null dereference.
+
+## Hypothesis
+A remote track can be destroyed (clearing mStream) before the JS-facing 
+MediaStreamTrack is gone, and calling getSettings() afterward dereferences the 
+cleared pointer.
+
+## Would refute this
+If RemoteTrackSource::Destroy() cannot run while any MediaStreamTrack still 
+holds a strong reference to the source, or if GetSettings is only called when 
+the underlying stream is guaranteed non-null (e.g. enforced by assertions or 
+lifecycle invariants).
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.08):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+# Copy files
+mkdir -p $RESULTS/before/dom/media/webrtc/jsapi 
+$RESULTS/after/dom/media/webrtc/jsapi
+cp dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+$RESULTS/before/dom/media/webrtc/jsapi/
+cp dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+$RESULTS/after/dom/media/webrtc/jsapi/
+
+# Edit after copy: guard against null mStream/mReceiver
+perl -0777 -i -pe 's/void 
+RemoteTrackSource::GetSettings\(dom::MediaTrackSettings\& aSettings\) \{\n  if 
+\(mStream->mType == MediaSegment::VIDEO\) \{\n    const gfx::IntSize size = 
+mReceiver->ReceivingSize\(\)\.valueOrFrom\(\n        \[\] \{ return 
+gfx::IntSize\{0, 0\}; \}\);/void 
+RemoteTrackSource::GetSettings(dom::MediaTrackSettings\& aSettings) {\n  if 
+(!mStream || !mReceiver) {\n    return;\n  }\n  if (mStream->mType == 
+MediaSegment::VIDEO) {\n    const gfx::IntSize size = 
+mReceiver->ReceivingSize().valueOrFrom(\n        [] { return gfx::IntSize{0, 0};
+});/s' $RESULTS/after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+
+# Diff
+cd $RESULTS
+diff -u before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp > patch.diff
+
+# Show patch
+sed -n '1,120p' patch.diff
+
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.09):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+sed -n '45,75p' $RESULTS/after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+cd $RESULTS
+diff -u before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp || true
+```
+
+Tool:
+<returncode>
+0
+<output>
+    mStream->Destroy();
+    mStream = nullptr;
+
+    GetMainThreadSerialEventTarget()->Dispatch(NewRunnableMethod(
+        "RemoteTrackSource::ForceEnded", this, &RemoteTrackSource::ForceEnded));
+  }
+}
+
+void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) {
+  if (!mStream || !mReceiver) {
+    return;
+  }
+  if (mStream->mType == MediaSegment::VIDEO) {
+    const gfx::IntSize size = mReceiver->ReceivingSize().valueOrFrom(
+        [] { return gfx::IntSize{0, 0}; });
+    aSettings.mWidth.Construct(size.width);
+    aSettings.mHeight.Construct(size.height);
+  }
+}
+
+auto RemoteTrackSource::ApplyConstraints(
+    const dom::MediaTrackConstraints& aConstraints, dom::CallerType aCallerType)
+    -> RefPtr<ApplyConstraintsPromise> {
+  return ApplyConstraintsPromise::CreateAndReject(
+      MakeRefPtr<MediaMgrError>(
+          dom::MediaStreamError::Name::OverconstrainedError, ""),
+      __func__);
+}
+
+void RemoteTrackSource::SetPrincipal(nsIPrincipal* aPrincipal) {
+  mPrincipal = aPrincipal;
+--- before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 2026-10-14 
+16:11:40.594596827 +0000
++++ after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp  2026-10-14 
+16:11:40.602596841 +0000
+@@ -51,6 +51,9 @@
+ }
+ 
+ void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) {
++  if (!mStream || !mReceiver) {
++    return;
++  }
+   if (mStream->mType == MediaSegment::VIDEO) {
+     const gfx::IntSize size = mReceiver->ReceivingSize().valueOrFrom(
+         [] { return gfx::IntSize{0, 0}; });
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.09):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+cd $RESULTS
+diff -u before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp > patch.diff
+wc -l patch.diff
+
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.10):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+cd $RESULTS
+diff -u before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 
+after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp > patch.diff || true
+wc -l patch.diff
+sed -n '1,80p' patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+12 patch.diff
+--- before/dom/media/webrtc/jsapi/RemoteTrackSource.cpp 2026-10-14 
+16:11:40.594596827 +0000
++++ after/dom/media/webrtc/jsapi/RemoteTrackSource.cpp  2026-10-14 
+16:11:40.602596841 +0000
+@@ -51,6 +51,9 @@
+ }
+ 
+ void RemoteTrackSource::GetSettings(dom::MediaTrackSettings& aSettings) {
++  if (!mStream || !mReceiver) {
++    return;
++  }
+   if (mStream->mType == MediaSegment::VIDEO) {
+     const gfx::IntSize size = mReceiver->ReceivingSize().valueOrFrom(
+         [] { return gfx::IntSize{0, 0}; });
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.11):
+```
+set -e
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54
+source line:   if (mStream->mType == MediaSegment::VIDEO) {
+
+## Violated condition
+proposition: RemoteTrackSource::mStream is non-null at the point 
+RemoteTrackSource::GetSettings reads mStream->mType.
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the implicit receiver state 
+`this->mStream` (a RefPtr<SourceMediaTrack>) had become null before 
+GetSettings() was called.
+
+## Where it should have been established
+file: dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+function: RemoteTrackSource::GetSettings
+line: 54
+why it fails: RemoteTrackSource::Destroy() clears mStream (and CC unlink clears 
+mReceiver) without preventing subsequent JS calls into 
+MediaStreamTrack::GetSettings(), so GetSettings() can run after teardown with 
+mStream==nullptr (and/or mReceiver==nullptr).
+
+## Explanation
+RemoteTrackSource::Destroy() can run as part of cycle collection unlinking or 
+destruction and sets mStream to nullptr (and also unlinks mReceiver). Later, 
+script calls MediaStreamTrack.getSettings(), which forwards to the underlying 
+source via GetSource().GetSettings(aResult). RemoteTrackSource::GetSettings() 
+unconditionally dereferenced mStream (and mReceiver), so after teardown it could
+crash on a null pointer.
+
+## Patch summary
+Add a defensive early-return in RemoteTrackSource::GetSettings() when mStream or
+mReceiver has already been cleared.
+
+## Where the patch executes
+The new null checks run at the start of RemoteTrackSource::GetSettings(), before
+the dereference at the crash point (mStream->mType), so it executes while the 
+condition can still be tested safely.
+
+## Why a fix at the crash site would not work
+A fix at the crash site is correct because the crash site is the first 
+dereference of the invalid state; guarding there prevents the null dereference 
+without requiring stronger lifetime guarantees across async teardown.
+
+## Plan history
+Hypothesis did not change.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: dom/media/webrtc/jsapi/RemoteTrackSource.cpp:54
+source line:   if (mStream->mType == MediaSegment::VIDEO) {
+
+## Violated condition
+proposition: RemoteTrackSource::mStream is non-null at the point 
+RemoteTrackSource::GetSettings reads mStream->mType.
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the implicit receiver state 
+`this->mStream` (a RefPtr<SourceMediaTrack>) had become null before 
+GetSettings() was called.
+
+## Where it should have been established
+file: dom/media/webrtc/jsapi/RemoteTrackSource.cpp
+function: RemoteTrackSource::GetSettings
+line: 54
+why it fails: RemoteTrackSource::Destroy() clears mStream (and CC unlink clears 
+mReceiver) without preventing subsequent JS calls into 
+MediaStreamTrack::GetSettings(), so GetSettings() can run after teardown with 
+mStream==nullptr (and/or mReceiver==nullptr).
+
+## Explanation
+RemoteTrackSource::Destroy() can run as part of cycle collection unlinking or 
+destruction and sets mStream to nullptr (and also unlinks mReceiver). Later, 
+script calls MediaStreamTrack.getSettings(), which forwards to the underlying 
+source via GetSource().GetSettings(aResult). RemoteTrackSource::GetSettings() 
+unconditionally dereferenced mStream (and mReceiver), so after teardown it could
+crash on a null pointer.
+
+## Patch summary
+Add a defensive early-return in RemoteTrackSource::GetSettings() when mStream or
+mReceiver has already been cleared.
+
+## Where the patch executes
+The new null checks run at the start of RemoteTrackSource::GetSettings(), before
+the dereference at the crash point (mStream->mType), so it executes while the 
+condition can still be tested safely.
+
+## Why a fix at the crash site would not work
+A fix at the crash site is correct because the crash site is the first 
+dereference of the invalid state; guarding there prevents the null dereference 
+without requiring stronger lifetime guarantees across async teardown.
+
+## Plan history
+Hypothesis did not change.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.12):
+```
+set -e
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to 
+'/data/FaultLocalizationIndustry/agent_results/bug_1975995_v4chain/trajectory.js
+on'

@@ -1,0 +1,1708 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: ['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4.yaml']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The topmost frame whose file is in the repository —
+not a system library, not "[generated]", not "[exported header]". Name it
+as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1965664
+
+**Summary:** crash near null at [@ mozilla::ContentSubtreeIterator::Next]
+
+**Component:** Core :: DOM: Selection
+
+**Severity:** S2
+
+**Crash signature:** mozilla::ContentSubtreeIterator::Next, mozilla::Maybe<T>::value | IsItemInRangeComparator::operator(),
+nsINode::GetFirstChild
+
+**Crash reason:** `) /builds/worker/checkouts/gecko/js/src/vm/Interpreter.cpp:590:12`
+
+## Stack trace
+```
+#0   get
+      dist/include/nsCOMPtr.h   [exported header]:751
+#1   operator nsIContent *
+      dist/include/nsCOMPtr.h   [exported header]:759
+#2   GetFirstChild
+      dom/base/nsINode.h:1780
+#3   mozilla::ContentSubtreeIterator::Next()
+      dom/base/ContentIterator.cpp:1256
+#4   mozilla::dom::Selection::SelectFrames(nsPresContext*, mozilla::dom::AbstractRange&, bool) const
+      dom/base/Selection.cpp:2007
+#5   mozilla::dom::Selection::AddRangeAndSelectFramesAndNotifyListenersInternal(nsRange&, mozilla::dom::Document*, 
+mozilla::ErrorResult&)
+      dom/base/Selection.cpp:2592
+#6   mozilla::dom::Selection::AddRangeAndSelectFramesAndNotifyListeners(nsRange&, mozilla::ErrorResult&)
+      dom/base/Selection.cpp:2522
+#7   mozilla::AutoClonedSelectionRangeArray::ApplyTo(mozilla::dom::Selection&)
+      editor/libeditor/AutoClonedRangeArray.h:519
+#8   nsresult mozilla::HTMLEditor::SetInlinePropertiesAsSubAction<1ul>(AutoTArray<mozilla::EditorInlineStyleAndValue, 1ul> 
+const&, mozilla::dom::Element const&)
+      editor/libeditor/HTMLStyleEditor.cpp:317
+#9   mozilla::HTMLEditor::SetInlinePropertyAsAction(nsStaticAtom&, nsStaticAtom*, nsTSubstring<char16_t> const&, 
+nsIPrincipal*)
+      editor/libeditor/HTMLStyleEditor.cpp:198
+#10  mozilla::StyleUpdatingCommand::ToggleState(nsStaticAtom&, mozilla::HTMLEditor&, nsIPrincipal*) const
+      editor/libeditor/HTMLEditorCommands.cpp:210
+#11  mozilla::dom::Document::ExecCommand(nsTSubstring<char16_t> const&, bool, mozilla::dom::TrustedHTMLOrString const&, 
+nsIPrincipal&, mozilla::ErrorResult&)
+      dom/base/Document.cpp:5727
+#12  mozilla::dom::Document_Binding::execCommand(JSContext*, JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)
+      dom/bindings/./DocumentBinding.cpp   [generated]:4181
+#13  bool mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::NormalThisPolicy, 
+mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)
+      dom/bindings/BindingUtils.cpp:3302
+#14  CallJSNative
+      js/src/vm/Interpreter.cpp:494
+#15  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      js/src/vm/Interpreter.cpp:590
+#16  js::jit::DoCallFallback(JSContext*, js::jit::BaselineFrame*, js::jit::ICFallbackStub*, unsigned int, JS::Value*, 
+JS::MutableHandle<JS::Value>)
+      js/src/jit/BaselineIC.cpp:1705
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+
+Begin by reading the source line named by the topmost in-repository frame
+of the crash report. Do not write your plan file yet.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.00):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '1235,1275p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1235    if (IsDone()) {
+  1236      return;
+  1237    }
+  1238  
+  1239    if (mCurNode == mLast) {
+  1240      mCurNode = nullptr;
+  1241      return;
+  1242    }
+  1243  
+  1244    nsINode* nextNode = ContentIteratorBase::GetNextSibling(
+  1245        mCurNode, mAllowCrossShadowBoundary, &mInclusiveAncestorsOfEndContainer);
+  1246  
+  1247    NS_ASSERTION(nextNode, "No next sibling!?! This could mean deadlock!");
+  1248  
+  1249    int32_t i = mInclusiveAncestorsOfEndContainer.IndexOf(
+  1250        nextNode, 0, InclusiveAncestorComparator());
+  1251  
+  1252    while (i != -1) {
+  1253      // as long as we are finding ancestors of the endpoint of the range,
+  1254      // dive down into their children
+  1255      ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+  1256          nextNode, mAllowCrossShadowBoundary);
+  1257      if (mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree) {
+  1258        nextNode = root->GetFirstChild();
+  1259      } else if (auto* slot = HTMLSlotElement::FromNode(nextNode);
+  1260                 slot && IterAllowCrossShadowBoundary()) {
+  1261        // Ancestor is a slot, we start from the first assigned node within this
+  1262        // slot
+  1263        if (!NS_WARN_IF(slot->AssignedNodes().IsEmpty())) {
+  1264          nextNode = slot->AssignedNodes()[0];
+  1265        }
+  1266      } else {
+  1267        if (root) {
+  1268          // nextNode is a shadow host but the descendant in the light DOM
+  1269          // of it. There's no need to iterate light DOM elements for a
+  1270          // shadow tree. Stop here.
+  1271          mCurNode = nullptr;
+  1272          return;
+  1273        }
+  1274        nextNode = nextNode->GetFirstChild();
+  1275      }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/nsINode.h | sed -n '1765,1795p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1765  
+  1766    bool HasScheduledSelectionChangeEvent() {
+  1767      return HasFlag(NODE_HAS_SCHEDULED_SELECTION_CHANGE_EVENT);
+  1768    }
+  1769  
+  1770    void SetHasScheduledSelectionChangeEvent() {
+  1771      SetFlags(NODE_HAS_SCHEDULED_SELECTION_CHANGE_EVENT);
+  1772    }
+  1773  
+  1774    void ClearHasScheduledSelectionChangeEvent() {
+  1775      UnsetFlags(NODE_HAS_SCHEDULED_SELECTION_CHANGE_EVENT);
+  1776    }
+  1777  
+  1778    nsINodeList* ChildNodes();
+  1779  
+  1780    nsIContent* GetFirstChild() const { return mFirstChild; }
+  1781  
+  1782    nsIContent* GetLastChild() const;
+  1783  
+  1784    /**
+  1785     * Implementation is in Document.h, because it needs to cast from
+  1786     * Document* to nsINode*.
+  1787     */
+  1788    Document* GetOwnerDocument() const;
+  1789  
+  1790    // TODO: Convert this to MOZ_CAN_RUN_SCRIPT (bug 1415230)
+  1791    MOZ_CAN_RUN_SCRIPT_BOUNDARY void Normalize();
+  1792  
+  1793    /**
+  1794     * Get the base URI for any relative URIs within this piece of
+  1795     * content. Generally, this is the document's base URI, but certain
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/Selection.cpp | sed -n '1985,2025p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1985    }
+  1986  
+  1987    // If the range is in a node and the node is a leaf node, we don't need to
+  1988    // walk the subtree.
+  1989    if ((aRange.Collapsed() && !aRange.MayCrossShadowBoundary()) ||
+  1990        (startContent == endNode && !startContent->HasChildren())) {
+  1991      if (!isFirstContentTextNode) {
+  1992        SelectFramesOf(startContent, aSelect);
+  1993      }
+  1994      return NS_OK;
+  1995    }
+  1996  
+  1997    ContentSubtreeIterator subtreeIter;
+  1998    nsresult rv = subtreeIter.InitWithAllowCrossShadowBoundary(&aRange);
+  1999    if (NS_FAILED(rv)) {
+  2000      return rv;
+  2001    }
+  2002    if (isFirstContentTextNode && !subtreeIter.IsDone() &&
+  2003        subtreeIter.GetCurrentNode() == startContent) {
+  2004      subtreeIter.Next();  // first content has already been handled.
+  2005    }
+  2006    PostContentIterator postOrderIter;
+  2007    for (; !subtreeIter.IsDone(); subtreeIter.Next()) {
+  2008      MOZ_DIAGNOSTIC_ASSERT(subtreeIter.GetCurrentNode());
+  2009      if (nsIContent* const content =
+  2010              nsIContent::FromNodeOrNull(subtreeIter.GetCurrentNode())) {
+  2011        if (StaticPrefs::dom_shadowdom_selection_across_boundary_enabled()) {
+  2012          SelectFramesOfFlattenedTreeOfContent(content, aSelect);
+  2013        } else {
+  2014          SelectFramesOfInclusiveDescendantsOfContent(postOrderIter, content,
+  2015                                                      aSelect);
+  2016        }
+  2017      }
+  2018    }
+  2019  
+  2020    // We must now do the last one if it is not the same as the first
+  2021    if (endNode == startContent || !endNode->IsText()) {
+  2022      return NS_OK;
+  2023    }
+  2024  
+  2025    if (nsIFrame* const frame = endNode->AsText()->GetPrimaryFrame()) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '1160,1320p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1160        mRange, mAllowCrossShadowBoundary);
+  1161    const int32_t endOffset =
+  1162        ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+  1163    MOZ_ASSERT(mClosestCommonInclusiveAncestor && startContainer && endContainer);
+  1164    // Bug 767169
+  1165    MOZ_ASSERT(uint32_t(startOffset) <= startContainer->Length() &&
+  1166               uint32_t(endOffset) <= endContainer->Length());
+  1167  
+  1168    // short circuit when start node == end node
+  1169    if (startContainer == endContainer) {
+  1170      nsINode* child = startContainer->GetFirstChild();
+  1171  
+  1172      if (!child || startOffset == endOffset) {
+  1173        // Text node, empty container, or collapsed
+  1174        SetEmpty();
+  1175        return NS_OK;
+  1176      }
+  1177    }
+  1178  
+  1179    CacheInclusiveAncestorsOfEndContainer();
+  1180  
+  1181    mFirst = DetermineFirstContent();
+  1182    if (!mFirst) {
+  1183      SetEmpty();
+  1184      return NS_OK;
+  1185    }
+  1186  
+  1187    mLast = DetermineLastContent();
+  1188    if (!mLast) {
+  1189      SetEmpty();
+  1190      return NS_OK;
+  1191    }
+  1192  
+  1193    mCurNode = mFirst;
+  1194  
+  1195    return NS_OK;
+  1196  }
+  1197  
+  1198  nsIContent* ContentSubtreeIterator::DetermineLastContent() const {
+  1199    nsIContent* lastCandidate = DetermineCandidateForLastContent();
+  1200    if (!lastCandidate) {
+  1201      return nullptr;
+  1202    }
+  1203  
+  1204    // confirm that this last possible contained node is indeed contained.  Else
+  1205    // we have a range that does not fully contain any node.
+  1206  
+  1207    const Maybe<bool> isNodeContainedInRange =
+  1208        IterAllowCrossShadowBoundary()
+  1209            ? RangeUtils::IsNodeContainedInRange<TreeKind::Flat>(*lastCandidate,
+  1210                                                                 mRange)
+  1211            : RangeUtils::IsNodeContainedInRange<TreeKind::ShadowIncludingDOM>(
+  1212                  *lastCandidate, mRange);
+  1213    MOZ_ALWAYS_TRUE(isNodeContainedInRange);
+  1214    if (!isNodeContainedInRange.value()) {
+  1215      return nullptr;
+  1216    }
+  1217  
+  1218    // cool, we have the last node in the range.  Now we walk up its ancestors to
+  1219    // find the most senior that is still in the range.  That's the real first
+  1220    // node.
+  1221    return GetTopAncestorInRange(lastCandidate);
+  1222  }
+  1223  
+  1224  /****************************************************************
+  1225   * ContentSubtreeIterator overrides of ContentIterator routines
+  1226   ****************************************************************/
+  1227  
+  1228  // we can't call PositionAt in a subtree iterator...
+  1229  void ContentSubtreeIterator::First() { mCurNode = mFirst; }
+  1230  
+  1231  // we can't call PositionAt in a subtree iterator...
+  1232  void ContentSubtreeIterator::Last() { mCurNode = mLast; }
+  1233  
+  1234  void ContentSubtreeIterator::Next() {
+  1235    if (IsDone()) {
+  1236      return;
+  1237    }
+  1238  
+  1239    if (mCurNode == mLast) {
+  1240      mCurNode = nullptr;
+  1241      return;
+  1242    }
+  1243  
+  1244    nsINode* nextNode = ContentIteratorBase::GetNextSibling(
+  1245        mCurNode, mAllowCrossShadowBoundary, &mInclusiveAncestorsOfEndContainer);
+  1246  
+  1247    NS_ASSERTION(nextNode, "No next sibling!?! This could mean deadlock!");
+  1248  
+  1249    int32_t i = mInclusiveAncestorsOfEndContainer.IndexOf(
+  1250        nextNode, 0, InclusiveAncestorComparator());
+  1251  
+  1252    while (i != -1) {
+  1253      // as long as we are finding ancestors of the endpoint of the range,
+  1254      // dive down into their children
+  1255      ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+  1256          nextNode, mAllowCrossShadowBoundary);
+  1257      if (mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree) {
+  1258        nextNode = root->GetFirstChild();
+  1259      } else if (auto* slot = HTMLSlotElement::FromNode(nextNode);
+  1260                 slot && IterAllowCrossShadowBoundary()) {
+  1261        // Ancestor is a slot, we start from the first assigned node within this
+  1262        // slot
+  1263        if (!NS_WARN_IF(slot->AssignedNodes().IsEmpty())) {
+  1264          nextNode = slot->AssignedNodes()[0];
+  1265        }
+  1266      } else {
+  1267        if (root) {
+  1268          // nextNode is a shadow host but the descendant in the light DOM
+  1269          // of it. There's no need to iterate light DOM elements for a
+  1270          // shadow tree. Stop here.
+  1271          mCurNode = nullptr;
+  1272          return;
+  1273        }
+  1274        nextNode = nextNode->GetFirstChild();
+  1275      }
+  1276      NS_ASSERTION(nextNode, "Iterator error, expected a child node!");
+  1277  
+  1278      // should be impossible to get a null pointer.  If we went all the way
+  1279      // down the child chain to the bottom without finding an interior node,
+  1280      // then the previous node should have been the last, which was
+  1281      // was tested at top of routine.
+  1282      i = mInclusiveAncestorsOfEndContainer.IndexOf(
+  1283          nextNode, 0, InclusiveAncestorComparator());
+  1284    }
+  1285  
+  1286    mCurNode = nextNode;
+  1287  }
+  1288  
+  1289  void ContentSubtreeIterator::Prev() {
+  1290    // Prev should be optimized to use the mStartNodes, just as Next
+  1291    // uses mInclusiveAncestorsOfEndContainer.
+  1292    if (IsDone()) {
+  1293      return;
+  1294    }
+  1295  
+  1296    if (mCurNode == mFirst) {
+  1297      mCurNode = nullptr;
+  1298      return;
+  1299    }
+  1300  
+  1301    // If any of these function calls return null, so will all succeeding ones,
+  1302    // so mCurNode will wind up set to null.
+  1303    nsINode* prevNode = ContentIteratorBase::GetDeepFirstChild(mCurNode);
+  1304  
+  1305    prevNode = PrevNode(prevNode);
+  1306  
+  1307    prevNode = ContentIteratorBase::GetDeepLastChild(prevNode);
+  1308  
+  1309    mCurNode = GetTopAncestorInRange(prevNode);
+  1310  }
+  1311  
+  1312  nsresult ContentSubtreeIterator::PositionAt(nsINode* aCurNode) {
+  1313    NS_ERROR("Not implemented!");
+  1314    return NS_ERROR_NOT_IMPLEMENTED;
+  1315  }
+  1316  
+  1317  /****************************************************************
+  1318   * ContentSubtreeIterator helper routines
+  1319   ****************************************************************/
+  1320  
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+grep -n "GetShadowRoot" -n dom/base/SelectionCommon.cpp dom/base/SelectionCommon.h dom/base/ContentIterator.cpp 2>/dev/null
+| head
+```
+
+Tool:
+<returncode>
+0
+<output>
+dom/base/ContentIterator.cpp:563:  if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:580:    if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:633:      ShadowDOMSelectionHelpers::GetShadowRoot(node, aAllowCrossShadowBoundary);
+dom/base/ContentIterator.cpp:643:    shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:694:      aInclusiveAncestorsOfEndContainer && parent->GetShadowRoot() == aNode) {
+dom/base/ContentIterator.cpp:1255:    ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:1374:        MOZ_ASSERT(parent->GetShadowRoot() == content);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '520,720p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   520              result, mIterator.mOrder == Order::Pre, mStart, mEnd))) {
+   521        return nullptr;
+   522      }
+   523  
+   524      return result;
+   525    }
+   526  
+   527    // post-order
+   528    return cChild;
+   529  }
+   530  
+   531  NS_INSTANTIATE_CONTENT_ITER_BASE_METHOD(void, SetEmpty);
+   532  
+   533  template <typename NodeType>
+   534  void ContentIteratorBase<NodeType>::SetEmpty() {
+   535    mCurNode = nullptr;
+   536    mFirst = nullptr;
+   537    mLast = nullptr;
+   538    mClosestCommonInclusiveAncestor = nullptr;
+   539  }
+   540  
+   541  // static
+   542  template <typename NodeType>
+   543  nsINode* ContentIteratorBase<NodeType>::GetDeepFirstChild(nsINode* aRoot) {
+   544    if (NS_WARN_IF(!aRoot) || !aRoot->HasChildren()) {
+   545      return aRoot;
+   546    }
+   547  
+   548    return ContentIteratorBase::GetDeepFirstChild(aRoot->GetFirstChild());
+   549  }
+   550  
+   551  // static
+   552  template <typename NodeType>
+   553  nsIContent* ContentIteratorBase<NodeType>::GetDeepFirstChild(
+   554      nsIContent* aRoot,
+   555      AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+   556    if (NS_WARN_IF(!aRoot)) {
+   557      return nullptr;
+   558    }
+   559  
+   560    nsIContent* node = aRoot;
+   561    nsIContent* child = nullptr;
+   562  
+   563    if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+   564            node, aAllowCrossShadowBoundary)) {
+   565      // When finding the deepest child of node, if this node has a
+   566      // web exposed shadow root, we use this shadow root to find the deepest
+   567      // child.
+   568      // If the first candidate should be a slotted content,
+   569      // shadowRoot->GetFirstChild() should be able to return the <slot> element.
+   570      // It's probably correct I think. Then it's up to the caller of this
+   571      // iterator to decide whether to use the slot's assigned nodes or not.
+   572      MOZ_ASSERT(aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes);
+   573      child = shadowRoot->GetFirstChild();
+   574    } else {
+   575      child = node->GetFirstChild();
+   576    }
+   577  
+   578    while (child) {
+   579      node = child;
+   580      if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+   581              node, aAllowCrossShadowBoundary)) {
+   582        // When finding the deepest child of node, if this node has a
+   583        // web exposed shadow root, we use this shadow root to find the deepest
+   584        // child.
+   585        // If the first candidate should be a slotted content,
+   586        // shadowRoot->GetFirstChild() should be able to return the <slot>
+   587        // element. It's probably correct I think. Then it's up to the caller of
+   588        // this iterator to decide whether to use the slot's assigned nodes or
+   589        // not.
+   590        child = shadowRoot->GetFirstChild();
+   591      } else {
+   592        child = node->GetFirstChild();
+   593      }
+   594    }
+   595  
+   596    return node;
+   597  }
+   598  
+   599  // static
+   600  template <typename NodeType>
+   601  nsINode* ContentIteratorBase<NodeType>::GetDeepLastChild(nsINode* aRoot) {
+   602    if (NS_WARN_IF(!aRoot) || !aRoot->HasChildren()) {
+   603      return aRoot;
+   604    }
+   605  
+   606    return ContentIteratorBase::GetDeepLastChild(aRoot->GetLastChild());
+   607  }
+   608  
+   609  // static
+   610  template <typename NodeType>
+   611  nsIContent* ContentIteratorBase<NodeType>::GetDeepLastChild(
+   612      nsIContent* aRoot,
+   613      AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+   614    if (NS_WARN_IF(!aRoot)) {
+   615      return nullptr;
+   616    }
+   617  
+   618    nsIContent* node = aRoot;
+   619  
+   620    while (HTMLSlotElement* slot = HTMLSlotElement::FromNode(node)) {
+   621      // The deep last child of a slot should be the last slotted element of it
+   622      if (!slot->AssignedNodes().IsEmpty()) {
+   623        if (nsIContent* content =
+   624                nsIContent::FromNode(slot->AssignedNodes().LastElement())) {
+   625          node = content;
+   626          continue;
+   627        }
+   628      }
+   629      break;
+   630    }
+   631  
+   632    ShadowRoot* shadowRoot =
+   633        ShadowDOMSelectionHelpers::GetShadowRoot(node, aAllowCrossShadowBoundary);
+   634    while (node->HasChildren() || (shadowRoot && shadowRoot->HasChildren())) {
+   635      if (node->HasChildren()) {
+   636        node = node->GetLastChild();
+   637      } else {
+   638        MOZ_ASSERT(shadowRoot);
+   639        // If this node doesn't have a child, but it's also a shadow host
+   640        // that can be selected, we go into this shadow tree.
+   641        node = shadowRoot->GetLastChild();
+   642      }
+   643      shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+   644          node, aAllowCrossShadowBoundary);
+   645    }
+   646    return node;
+   647  }
+   648  
+   649  // Get the next sibling, or parent's next sibling, or shadow host's next
+   650  // sibling (when aAllowCrossShadowBoundary is true), or grandpa's next
+   651  // sibling...
+   652  //
+   653  // static
+   654  //
+   655  template <typename NodeType>
+   656  nsIContent* ContentIteratorBase<NodeType>::GetNextSibling(
+   657      nsINode* aNode, AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary,
+   658      nsTArray<AncestorInfo>* aInclusiveAncestorsOfEndContainer) {
+   659    if (NS_WARN_IF(!aNode)) {
+   660      return nullptr;
+   661    }
+   662  
+   663    if (aNode->IsContent() &&
+   664        aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes) {
+   665      // Could have nested slots
+   666      while (HTMLSlotElement* slot = aNode->AsContent()->GetAssignedSlot()) {
+   667        // Next sibling of a slotted node should be the next slotted node
+   668        auto currentIndex = slot->AssignedNodes().IndexOf(aNode);
+   669        if (currentIndex < slot->AssignedNodes().Length() - 1) {
+   670          nsINode* nextSlottedNode =
+   671              slot->AssignedNodes().ElementAt(currentIndex + 1);
+   672          if (nextSlottedNode->IsContent()) {
+   673            return nextSlottedNode->AsContent();
+   674          }
+   675        }
+   676        // Move on to assigned slot's next sibling
+   677        aNode = slot;
+   678      }
+   679    }
+   680  
+   681    if (nsIContent* next = aNode->GetNextSibling()) {
+   682      return next;
+   683    }
+   684  
+   685    nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+   686        *aNode, aAllowCrossShadowBoundary);
+   687    if (NS_WARN_IF(!parent)) {
+   688      return nullptr;
+   689    }
+   690  
+   691    // We now have finished iterating descendants within this shadow root, and
+   692    // reached to the shadow host.
+   693    if (aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes &&
+   694        aInclusiveAncestorsOfEndContainer && parent->GetShadowRoot() == aNode) {
+   695      const int32_t i = aInclusiveAncestorsOfEndContainer->IndexOf(
+   696          parent, 0, InclusiveAncestorComparator());
+   697  
+   698      // If parent is an ancestor of the end container, we return the parent so
+   699      // that the caller (ContentSubtreeIterator::Next) can stop the iteration.
+   700      //
+   701      // This is only a special case for ShadowDOM selection where
+   702      // the end container is in light DOM and we have to iterate
+   703      // shadow DOM nodes first. We would have reached to mLast
+   704      // already if this isn't the case.
+   705      if (i != -1) {
+   706        MOZ_ASSERT(!aInclusiveAncestorsOfEndContainer->ElementAt(i)
+   707                        .mIsDescendantInShadowTree);
+   708        return parent->AsContent();
+   709      }
+   710    }
+   711  
+   712    return ContentIteratorBase::GetNextSibling(parent, aAllowCrossShadowBoundary,
+   713                                               aInclusiveAncestorsOfEndContainer);
+   714  }
+   715  
+   716  // Get the prev sibling, or parent's prev sibling, or shadow host's prev sibling
+   717  // (when aAllowCrossShadowBoundary is true), or grandpa's prev sibling... static
+   718  template <typename NodeType>
+   719  nsIContent* ContentIteratorBase<NodeType>::GetPrevSibling(
+   720      nsINode* aNode, AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '720,860p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   720      nsINode* aNode, AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+   721    if (NS_WARN_IF(!aNode)) {
+   722      return nullptr;
+   723    }
+   724  
+   725    if (aNode->IsContent() &&
+   726        aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes) {
+   727      // Could have nested slots.
+   728      while (HTMLSlotElement* slot = aNode->AsContent()->GetAssignedSlot()) {
+   729        // prev sibling of a slotted node should be the prev slotted node
+   730        auto currentIndex = slot->AssignedNodes().IndexOf(aNode);
+   731        if (currentIndex > 0) {
+   732          nsINode* prevSlottedNode =
+   733              slot->AssignedNodes().ElementAt(currentIndex - 1);
+   734          if (prevSlottedNode->IsContent()) {
+   735            return prevSlottedNode->AsContent();
+   736          }
+   737        }
+   738        aNode = slot;
+   739      }
+   740    }
+   741  
+   742    if (nsIContent* prev = aNode->GetPreviousSibling()) {
+   743      return prev;
+   744    }
+   745  
+   746    nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+   747        *aNode, aAllowCrossShadowBoundary);
+   748    if (NS_WARN_IF(!parent)) {
+   749      return nullptr;
+   750    }
+   751  
+   752    return ContentIteratorBase::GetPrevSibling(parent, aAllowCrossShadowBoundary);
+   753  }
+   754  
+   755  template <typename NodeType>
+   756  nsINode* ContentIteratorBase<NodeType>::NextNode(nsINode* aNode) {
+   757    nsINode* node = aNode;
+   758  
+   759    // if we are a Pre-order iterator, use pre-order
+   760    if (mOrder == Order::Pre) {
+   761      // if it has children then next node is first child
+   762      if (node->HasChildren()) {
+   763        nsIContent* firstChild = node->GetFirstChild();
+   764        MOZ_ASSERT(firstChild);
+   765  
+   766        return firstChild;
+   767      }
+   768  
+   769      // else next sibling is next
+   770      return ContentIteratorBase::GetNextSibling(node);
+   771    }
+   772  
+   773    // post-order
+   774    nsINode* parent = node->GetParentNode();
+   775    if (NS_WARN_IF(!parent)) {
+   776      MOZ_ASSERT(parent, "The node is the root node but not the last node");
+   777      mCurNode = nullptr;
+   778      return node;
+   779    }
+   780  
+   781    if (nsIContent* sibling = node->GetNextSibling()) {
+   782      // next node is sibling's "deep left" child
+   783      return ContentIteratorBase::GetDeepFirstChild(sibling);
+   784    }
+   785  
+   786    return parent;
+   787  }
+   788  
+   789  template <typename NodeType>
+   790  nsINode* ContentIteratorBase<NodeType>::PrevNode(nsINode* aNode) {
+   791    nsINode* node = aNode;
+   792  
+   793    // if we are a Pre-order iterator, use pre-order
+   794    if (mOrder == Order::Pre) {
+   795      nsINode* parent = node->GetParentNode();
+   796      if (NS_WARN_IF(!parent)) {
+   797        MOZ_ASSERT(parent, "The node is the root node but not the first node");
+   798        mCurNode = nullptr;
+   799        return aNode;
+   800      }
+   801  
+   802      nsIContent* sibling = node->GetPreviousSibling();
+   803      if (sibling) {
+   804        return ContentIteratorBase::GetDeepLastChild(sibling);
+   805      }
+   806  
+   807      return parent;
+   808    }
+   809  
+   810    // post-order
+   811    if (node->HasChildren()) {
+   812      return node->GetLastChild();
+   813    }
+   814  
+   815    // else prev sibling is previous
+   816    return ContentIteratorBase::GetPrevSibling(node);
+   817  }
+   818  
+   819  /******************************************************
+   820   * ContentIteratorBase routines
+   821   ******************************************************/
+   822  
+   823  NS_INSTANTIATE_CONTENT_ITER_BASE_METHOD(void, First);
+   824  
+   825  template <typename NodeType>
+   826  void ContentIteratorBase<NodeType>::First() {
+   827    if (!mFirst) {
+   828      MOZ_ASSERT(IsDone());
+   829      mCurNode = nullptr;
+   830      return;
+   831    }
+   832  
+   833    mozilla::DebugOnly<nsresult> rv = PositionAt(mFirst);
+   834    NS_ASSERTION(NS_SUCCEEDED(rv), "Failed to position iterator!");
+   835  }
+   836  
+   837  NS_INSTANTIATE_CONTENT_ITER_BASE_METHOD(void, Last);
+   838  
+   839  template <typename NodeType>
+   840  void ContentIteratorBase<NodeType>::Last() {
+   841    // Note that mLast can be nullptr if SetEmpty() is called in Init()
+   842    // since at that time, Init() returns NS_OK.
+   843    if (!mLast) {
+   844      MOZ_ASSERT(IsDone());
+   845      mCurNode = nullptr;
+   846      return;
+   847    }
+   848  
+   849    mozilla::DebugOnly<nsresult> rv = PositionAt(mLast);
+   850    NS_ASSERTION(NS_SUCCEEDED(rv), "Failed to position iterator!");
+   851  }
+   852  
+   853  NS_INSTANTIATE_CONTENT_ITER_BASE_METHOD(void, Next);
+   854  
+   855  template <typename NodeType>
+   856  void ContentIteratorBase<NodeType>::Next() {
+   857    if (IsDone()) {
+   858      return;
+   859    }
+   860  
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '1080,1165p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1080  
+  1081  nsIContent* ContentSubtreeIterator::DetermineFirstContent() const {
+  1082    nsIContent* firstCandidate = DetermineCandidateForFirstContent();
+  1083    if (!firstCandidate) {
+  1084      return nullptr;
+  1085    }
+  1086  
+  1087    // confirm that this first possible contained node is indeed contained.  Else
+  1088    // we have a range that does not fully contain any node.
+  1089    const Maybe<bool> isNodeContainedInRange =
+  1090        IterAllowCrossShadowBoundary()
+  1091            ? RangeUtils::IsNodeContainedInRange<TreeKind::Flat>(*firstCandidate,
+  1092                                                                 mRange)
+  1093            : RangeUtils::IsNodeContainedInRange<TreeKind::ShadowIncludingDOM>(
+  1094                  *firstCandidate, mRange);
+  1095    MOZ_ALWAYS_TRUE(isNodeContainedInRange);
+  1096    if (!isNodeContainedInRange.value()) {
+  1097      return nullptr;
+  1098    }
+  1099  
+  1100    // cool, we have the first node in the range.  Now we walk up its ancestors
+  1101    // to find the most senior that is still in the range.  That's the real first
+  1102    // node.
+  1103    return GetTopAncestorInRange(firstCandidate);
+  1104  }
+  1105  
+  1106  nsIContent* ContentSubtreeIterator::DetermineCandidateForLastContent() const {
+  1107    nsIContent* lastCandidate{nullptr};
+  1108    nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+  1109        mRange, mAllowCrossShadowBoundary);
+  1110    // now to find the last node
+  1111    int32_t offset =
+  1112        ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+  1113  
+  1114    int32_t numChildren = endContainer->GetChildCount();
+  1115  
+  1116    nsINode* node = nullptr;
+  1117    if (offset > numChildren) {
+  1118      // Can happen for text nodes
+  1119      offset = numChildren;
+  1120    }
+  1121    if (!offset || !numChildren) {
+  1122      node = endContainer;
+  1123    } else {
+  1124      lastCandidate = IterAllowCrossShadowBoundary()
+  1125                          ? mRange->MayCrossShadowBoundaryEndRef().Ref()
+  1126                          : mRange->EndRef().Ref();
+  1127      MOZ_ASSERT(lastCandidate ==
+  1128                 endContainer->GetChildAt_Deprecated(offset - 1));
+  1129      NS_ASSERTION(lastCandidate,
+  1130                   "tree traversal trouble in ContentSubtreeIterator::Init");
+  1131    }
+  1132  
+  1133    if (!lastCandidate) {
+  1134      // then lastCandidate is prev node before node
+  1135      lastCandidate =
+  1136          ContentIteratorBase::GetPrevSibling(node, mAllowCrossShadowBoundary);
+  1137    }
+  1138  
+  1139    if (lastCandidate) {
+  1140      lastCandidate = ContentIteratorBase::GetDeepLastChild(
+  1141          lastCandidate, mAllowCrossShadowBoundary);
+  1142    }
+  1143  
+  1144    return lastCandidate;
+  1145  }
+  1146  
+  1147  nsresult ContentSubtreeIterator::InitWithRange() {
+  1148    MOZ_ASSERT(mRange);
+  1149    MOZ_ASSERT(mRange->IsPositioned());
+  1150  
+  1151    // get the start node and offset, convert to nsINode
+  1152    mClosestCommonInclusiveAncestor =
+  1153        mRange->GetClosestCommonInclusiveAncestor(mAllowCrossShadowBoundary);
+  1154  
+  1155    nsINode* startContainer = ShadowDOMSelectionHelpers::GetStartContainer(
+  1156        mRange, mAllowCrossShadowBoundary);
+  1157    const int32_t startOffset =
+  1158        ShadowDOMSelectionHelpers::StartOffset(mRange, mAllowCrossShadowBoundary);
+  1159    nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+  1160        mRange, mAllowCrossShadowBoundary);
+  1161    const int32_t endOffset =
+  1162        ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+  1163    MOZ_ASSERT(mClosestCommonInclusiveAncestor && startContainer && endContainer);
+  1164    // Bug 767169
+  1165    MOZ_ASSERT(uint32_t(startOffset) <= startContainer->Length() &&
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+grep -n "CacheInclusiveAncestorsOfEndContainer" -n dom/base/ContentIterator.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+1011:void ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer() {
+1179:  CacheInclusiveAncestorsOfEndContainer();
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '980,1045p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   980      return NS_ERROR_INVALID_ARG;
+   981    }
+   982  
+   983    if (NS_WARN_IF(range->MayCrossShadowBoundaryStartRef() != aStartBoundary) ||
+   984        NS_WARN_IF(range->MayCrossShadowBoundaryEndRef() != aEndBoundary)) {
+   985      // Could happen if the above nsRange::Create decides to collapse
+   986      // the range, like aStartBoundary is "after" aEndBoundary.
+   987      return NS_ERROR_UNEXPECTED;
+   988    }
+   989  
+   990    mRange = std::move(range);
+   991  
+   992    return InitWithRange();
+   993  }
+   994  
+   995  nsresult ContentSubtreeIterator::InitWithAllowCrossShadowBoundary(
+   996      AbstractRange* aRange) {
+   997    MOZ_ASSERT(aRange);
+   998  
+   999    if (NS_WARN_IF(!aRange->IsPositioned())) {
+  1000      return NS_ERROR_INVALID_ARG;
+  1001    }
+  1002  
+  1003    mRange = aRange;
+  1004  
+  1005    if (StaticPrefs::dom_shadowdom_selection_across_boundary_enabled()) {
+  1006      mAllowCrossShadowBoundary = AllowRangeCrossShadowBoundary::Yes;
+  1007    }
+  1008    return InitWithRange();
+  1009  }
+  1010  
+  1011  void ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer() {
+  1012    mInclusiveAncestorsOfEndContainer.Clear();
+  1013    nsINode* const endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+  1014        mRange, mAllowCrossShadowBoundary);
+  1015    nsIContent* endNode =
+  1016        endContainer->IsContent() ? endContainer->AsContent() : nullptr;
+  1017  
+  1018    AncestorInfo info{endNode, false};
+  1019    while (info.mAncestor) {
+  1020      const nsINode* child = info.mAncestor;
+  1021      mInclusiveAncestorsOfEndContainer.AppendElement(info);
+  1022      // Cross the boundary for contents in shadow tree.
+  1023      nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+  1024          *child, mAllowCrossShadowBoundary);
+  1025      if (!parent || !parent->IsContent()) {
+  1026        break;
+  1027      }
+  1028  
+  1029      const bool isDescendantInShadowTree =
+  1030          IterAllowCrossShadowBoundary() && child->IsShadowRoot();
+  1031  
+  1032      info.mAncestor = parent->AsContent();
+  1033      // mIsDescendantInShadowTree indicates that whether child is in the
+  1034      // shadow tree of parent or in the regular light DOM tree of parent.
+  1035      // So that later, when info.mAncestor is reached, we can decide whether
+  1036      // we should dive into the shadow tree.
+  1037      info.mIsDescendantInShadowTree = isDescendantInShadowTree;
+  1038    }
+  1039  }
+  1040  
+  1041  nsIContent* ContentSubtreeIterator::DetermineCandidateForFirstContent() const {
+  1042    nsINode* startContainer = ShadowDOMSelectionHelpers::GetStartContainer(
+  1043        mRange, mAllowCrossShadowBoundary);
+  1044    nsIContent* firstCandidate = nullptr;
+  1045    // find first node in range
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/ContentIterator.cpp | sed -n '1045,1115p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1045    // find first node in range
+  1046    nsINode* node = nullptr;
+  1047    if (!startContainer->GetChildCount()) {
+  1048      // no children, start at the node itself
+  1049      node = startContainer;
+  1050    } else {
+  1051      nsIContent* child =
+  1052          IterAllowCrossShadowBoundary()
+  1053              ? mRange->GetMayCrossShadowBoundaryChildAtStartOffset()
+  1054              : mRange->GetChildAtStartOffset();
+  1055  
+  1056      MOZ_ASSERT(child == startContainer->GetChildAt_Deprecated(
+  1057                              ShadowDOMSelectionHelpers::StartOffset(
+  1058                                  mRange, mAllowCrossShadowBoundary)));
+  1059      if (!child) {
+  1060        // offset after last child
+  1061        node = startContainer;
+  1062      } else {
+  1063        firstCandidate = child;
+  1064      }
+  1065    }
+  1066  
+  1067    if (!firstCandidate) {
+  1068      // then firstCandidate is next node after node
+  1069      firstCandidate =
+  1070          ContentIteratorBase::GetNextSibling(node, mAllowCrossShadowBoundary);
+  1071    }
+  1072  
+  1073    if (firstCandidate) {
+  1074      firstCandidate = ContentIteratorBase::GetDeepFirstChild(
+  1075          firstCandidate, mAllowCrossShadowBoundary);
+  1076    }
+  1077  
+  1078    return firstCandidate;
+  1079  }
+  1080  
+  1081  nsIContent* ContentSubtreeIterator::DetermineFirstContent() const {
+  1082    nsIContent* firstCandidate = DetermineCandidateForFirstContent();
+  1083    if (!firstCandidate) {
+  1084      return nullptr;
+  1085    }
+  1086  
+  1087    // confirm that this first possible contained node is indeed contained.  Else
+  1088    // we have a range that does not fully contain any node.
+  1089    const Maybe<bool> isNodeContainedInRange =
+  1090        IterAllowCrossShadowBoundary()
+  1091            ? RangeUtils::IsNodeContainedInRange<TreeKind::Flat>(*firstCandidate,
+  1092                                                                 mRange)
+  1093            : RangeUtils::IsNodeContainedInRange<TreeKind::ShadowIncludingDOM>(
+  1094                  *firstCandidate, mRange);
+  1095    MOZ_ALWAYS_TRUE(isNodeContainedInRange);
+  1096    if (!isNodeContainedInRange.value()) {
+  1097      return nullptr;
+  1098    }
+  1099  
+  1100    // cool, we have the first node in the range.  Now we walk up its ancestors
+  1101    // to find the most senior that is still in the range.  That's the real first
+  1102    // node.
+  1103    return GetTopAncestorInRange(firstCandidate);
+  1104  }
+  1105  
+  1106  nsIContent* ContentSubtreeIterator::DetermineCandidateForLastContent() const {
+  1107    nsIContent* lastCandidate{nullptr};
+  1108    nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+  1109        mRange, mAllowCrossShadowBoundary);
+  1110    // now to find the last node
+  1111    int32_t offset =
+  1112        ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+  1113  
+  1114    int32_t numChildren = endContainer->GetChildCount();
+  1115  
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+mkdir -p $RESULTS
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: In mozilla::ContentSubtreeIterator::Next at dom/base/ContentIterator.cpp:1258, when 
+mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree is true, the local `root` returned by 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, mAllowCrossShadowBoundary) is non-null before calling 
+`root->GetFirstChild()`.
+evidence: crash stack shows nsINode::GetFirstChild called from ContentSubtreeIterator::Next 
+(dom/base/ContentIterator.cpp:1256). The only GetFirstChild call on that line range that can be a near-null crash is 
+`root->GetFirstChild()` at line 1258.
+
+## Where it should have been established
+file: dom/base/ContentIterator.cpp
+function: ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer
+line: 1011
+why it fails: CacheInclusiveAncestorsOfEndContainer sets `info.mIsDescendantInShadowTree` based solely on 
+`child->IsShadowRoot()`, but does not ensure that `info.mAncestor` still has a selectable/web-exposed ShadowRoot at 
+iteration time. For ancestors whose child is a ShadowRoot that is not exposed (or becomes unavailable), 
+GetShadowRoot(nextNode, ...) can return null even though mIsDescendantInShadowTree is true, leading Next() to dereference 
+null.
+
+## Hypothesis
+mInclusiveAncestorsOfEndContainer can contain entries marked as having a descendant in a shadow tree even when 
+ShadowDOMSelectionHelpers::GetShadowRoot(ancestor, ...) returns null, so Next() must either compute the flag from 
+GetShadowRoot or guard the dereference.
+
+## Would refute this
+Seeing that mIsDescendantInShadowTree is only set when GetShadowRoot(ancestor, ...) is guaranteed non-null and stable 
+(e.g., asserts or invariants tying IsShadowRoot to GetShadowRoot for that ancestor under the same allow-cross-boundary 
+mode).
+PLANEOF
+cat $RESULTS/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: In mozilla::ContentSubtreeIterator::Next at dom/base/ContentIterator.cpp:1258, when 
+mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree is true, the local `root` returned by 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, mAllowCrossShadowBoundary) is non-null before calling 
+`root->GetFirstChild()`.
+evidence: crash stack shows nsINode::GetFirstChild called from ContentSubtreeIterator::Next 
+(dom/base/ContentIterator.cpp:1256). The only GetFirstChild call on that line range that can be a near-null crash is 
+`root->GetFirstChild()` at line 1258.
+
+## Where it should have been established
+file: dom/base/ContentIterator.cpp
+function: ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer
+line: 1011
+why it fails: CacheInclusiveAncestorsOfEndContainer sets `info.mIsDescendantInShadowTree` based solely on 
+`child->IsShadowRoot()`, but does not ensure that `info.mAncestor` still has a selectable/web-exposed ShadowRoot at 
+iteration time. For ancestors whose child is a ShadowRoot that is not exposed (or becomes unavailable), 
+GetShadowRoot(nextNode, ...) can return null even though mIsDescendantInShadowTree is true, leading Next() to dereference 
+null.
+
+## Hypothesis
+mInclusiveAncestorsOfEndContainer can contain entries marked as having a descendant in a shadow tree even when 
+ShadowDOMSelectionHelpers::GetShadowRoot(ancestor, ...) returns null, so Next() must either compute the flag from 
+GetShadowRoot or guard the dereference.
+
+## Would refute this
+Seeing that mIsDescendantInShadowTree is only set when GetShadowRoot(ancestor, ...) is guaranteed non-null and stable 
+(e.g., asserts or invariants tying IsShadowRoot to GetShadowRoot for that ancestor under the same allow-cross-boundary 
+mode).
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+grep -n "GetShadowRoot(nsINode\*" -R dom/base | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+grep -n "class ShadowDOMSelectionHelpers" -R dom/base | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+grep -n "ShadowDOMSelectionHelpers" -R dom/base | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+dom/base/ContentIterator.cpp:563:  if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:580:    if (ShadowRoot* shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:633:      ShadowDOMSelectionHelpers::GetShadowRoot(node, aAllowCrossShadowBoundary);
+dom/base/ContentIterator.cpp:643:    shadowRoot = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:685:  nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/ContentIterator.cpp:746:  nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/ContentIterator.cpp:1013:  nsINode* const endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+dom/base/ContentIterator.cpp:1023:    nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/ContentIterator.cpp:1042:  nsINode* startContainer = ShadowDOMSelectionHelpers::GetStartContainer(
+dom/base/ContentIterator.cpp:1057:                            ShadowDOMSelectionHelpers::StartOffset(
+dom/base/ContentIterator.cpp:1108:  nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+dom/base/ContentIterator.cpp:1112:      ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+dom/base/ContentIterator.cpp:1155:  nsINode* startContainer = ShadowDOMSelectionHelpers::GetStartContainer(
+dom/base/ContentIterator.cpp:1158:      ShadowDOMSelectionHelpers::StartOffset(mRange, mAllowCrossShadowBoundary);
+dom/base/ContentIterator.cpp:1159:  nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+dom/base/ContentIterator.cpp:1162:      ShadowDOMSelectionHelpers::EndOffset(mRange, mAllowCrossShadowBoundary);
+dom/base/ContentIterator.cpp:1255:    ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/ContentIterator.cpp:1323:  if (!aNode || !ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/ContentIterator.cpp:1346:    nsINode* parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/ContentIterator.cpp:1359:    if (!parent || !ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/RangeUtils.cpp:243:    parent = ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/RangeUtils.cpp:314:nsINode* ShadowDOMSelectionHelpers::GetStartContainer(
+dom/base/RangeUtils.cpp:325:uint32_t ShadowDOMSelectionHelpers::StartOffset(
+dom/base/RangeUtils.cpp:336:nsINode* ShadowDOMSelectionHelpers::GetEndContainer(
+dom/base/RangeUtils.cpp:347:uint32_t ShadowDOMSelectionHelpers::EndOffset(
+dom/base/RangeUtils.cpp:358:nsINode* ShadowDOMSelectionHelpers::GetParentNodeInSameSelection(
+dom/base/RangeUtils.cpp:378:ShadowRoot* ShadowDOMSelectionHelpers::GetShadowRoot(
+dom/base/AbstractRange.cpp:259:  nsINode* startContainer = ShadowDOMSelectionHelpers::GetStartContainer(
+dom/base/AbstractRange.cpp:261:  nsINode* endContainer = ShadowDOMSelectionHelpers::GetEndContainer(
+dom/base/RangeUtils.h:22: * ShadowDOMSelectionHelpers contains the static methods to help extra values
+dom/base/RangeUtils.h:26:struct ShadowDOMSelectionHelpers {
+dom/base/RangeUtils.h:27:  ShadowDOMSelectionHelpers() = delete;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+nl -ba dom/base/RangeUtils.cpp | sed -n '360,420p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   360      AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+   361    if (!ParentNodeIsInSameSelection(aNode)) {
+   362      return nullptr;
+   363    }
+   364  
+   365    if (StaticPrefs::dom_shadowdom_selection_across_boundary_enabled() &&
+   366        aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes) {
+   367      if (aNode.IsContent()) {
+   368        if (HTMLSlotElement* slot = aNode.AsContent()->GetAssignedSlot()) {
+   369          return slot;
+   370        }
+   371      }
+   372      return aNode.GetParentOrShadowHostNode();
+   373    }
+   374    return aNode.GetParentNode();
+   375  }
+   376  
+   377  // static
+   378  ShadowRoot* ShadowDOMSelectionHelpers::GetShadowRoot(
+   379      const nsINode* aNode,
+   380      AllowRangeCrossShadowBoundary aAllowCrossShadowBoundary) {
+   381    MOZ_ASSERT(aNode);
+   382    return (StaticPrefs::dom_shadowdom_selection_across_boundary_enabled() &&
+   383            aAllowCrossShadowBoundary == AllowRangeCrossShadowBoundary::Yes)
+   384               ? aNode->GetShadowRootForSelection()
+   385               : nullptr;
+   386  }  // namespace dom
+   387  
+   388  }  // namespace mozilla
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+mkdir -p $RESULTS/before/dom/base $RESULTS/after/dom/base
+cp dom/base/ContentIterator.cpp $RESULTS/before/dom/base/
+cp dom/base/ContentIterator.cpp $RESULTS/after/dom/base/
+perl -0777 -i -pe 's/if \(mInclusiveAncestorsOfEndContainer\[i\]\.mIsDescendantInShadowTree\) \{\n\s*nextNode = 
+root->GetFirstChild\(\);/if (mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree) {\n      if 
+(NS_WARN_IF(!root)) {\n        mCurNode = nullptr;\n        return;\n      }\n      nextNode = root->GetFirstChild();/s' 
+$RESULTS/after/dom/base/ContentIterator.cpp
+cd $RESULTS && diff -u before/dom/base/ContentIterator.cpp after/dom/base/ContentIterator.cpp > patch.diff
+sed -n '1245,1270p' $RESULTS/after/dom/base/ContentIterator.cpp | nl -ba | sed -n '1,40p'
+cat $RESULTS/patch.diff | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1        mCurNode, mAllowCrossShadowBoundary, &mInclusiveAncestorsOfEndContainer);
+     2  
+     3    NS_ASSERTION(nextNode, "No next sibling!?! This could mean deadlock!");
+     4  
+     5    int32_t i = mInclusiveAncestorsOfEndContainer.IndexOf(
+     6        nextNode, 0, InclusiveAncestorComparator());
+     7  
+     8    while (i != -1) {
+     9      // as long as we are finding ancestors of the endpoint of the range,
+    10      // dive down into their children
+    11      ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+    12          nextNode, mAllowCrossShadowBoundary);
+    13      if (mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree) {
+    14        if (NS_WARN_IF(!root)) {
+    15          mCurNode = nullptr;
+    16          return;
+    17        }
+    18        nextNode = root->GetFirstChild();
+    19      } else if (auto* slot = HTMLSlotElement::FromNode(nextNode);
+    20                 slot && IterAllowCrossShadowBoundary()) {
+    21        // Ancestor is a slot, we start from the first assigned node within this
+    22        // slot
+    23        if (!NS_WARN_IF(slot->AssignedNodes().IsEmpty())) {
+    24          nextNode = slot->AssignedNodes()[0];
+    25        }
+    26      } else {
+--- before/dom/base/ContentIterator.cpp 2026-10-06 23:24:54.239595796 +0000
++++ after/dom/base/ContentIterator.cpp  2026-10-06 23:24:54.243595803 +0000
+@@ -1255,6 +1255,10 @@
+     ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+         nextNode, mAllowCrossShadowBoundary);
+     if (mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree) {
++      if (NS_WARN_IF(!root)) {
++        mCurNode = nullptr;
++        return;
++      }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #3
+file:line: dom/base/ContentIterator.cpp:1256
+source line: ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+
+## Violated condition
+proposition: In mozilla::ContentSubtreeIterator::Next at dom/base/ContentIterator.cpp:1258, when 
+mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree is true, the local `root` returned by 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, mAllowCrossShadowBoundary) is non-null before executing 
+`root->GetFirstChild()`.
+reported failure: not stated
+what the report's values imply: none given (no explicit null/addr value; only "crash near null" and the stack showing 
+nsINode::GetFirstChild reached from ContentSubtreeIterator::Next).
+what was invalid but not visible at the crash line: `root` was null even though the iterator believed it should dive into a
+shadow root.
+
+## Where it should have been established
+file: dom/base/ContentIterator.cpp
+function: ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer
+line: 1011
+why it fails: CacheInclusiveAncestorsOfEndContainer derives AncestorInfo::mIsDescendantInShadowTree from 
+`child->IsShadowRoot()` and stores it for later use, but the later code in Next() assumes that implies 
+`GetShadowRoot(ancestor, ...)` will return a non-null, selectable/web-exposed ShadowRoot. That assumption can be false, so 
+Next() can dereference a null ShadowRoot pointer.
+
+## Explanation
+Selection::SelectFrames iterates a range using ContentSubtreeIterator. ContentSubtreeIterator caches ancestors of the end 
+container and marks where traversal should enter a shadow tree. During Next(), when it reaches such an ancestor it calls 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, ...) and unconditionally dereferences it via root->GetFirstChild(). If 
+GetShadowRootForSelection() returns null for that node (even though the cached flag indicates a shadow-root boundary), this
+becomes a near-null crash.
+
+## Patch summary
+Guard the `root->GetFirstChild()` dereference in ContentSubtreeIterator::Next() by checking `root` and terminating the 
+iterator early if it is unexpectedly null.
+
+## Where the patch executes
+The new NS_WARN_IF(!root) check runs in ContentSubtreeIterator::Next() immediately after computing `root` and before 
+dereferencing it; i.e. it runs at the exact point the condition first becomes false (root null) and therefore runs in time 
+to prevent the crash.
+
+## Why a fix at the crash site would not work
+a fix at the crash site is correct because the crash is the dereference of `root` inside Next(); adding the guard at the 
+dereference is the earliest point that can reliably observe root being null without itself crashing.
+
+## Plan history
+Hypothesis did not change.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #3
+file:line: dom/base/ContentIterator.cpp:1256
+source line: ShadowRoot* root = ShadowDOMSelectionHelpers::GetShadowRoot(
+
+## Violated condition
+proposition: In mozilla::ContentSubtreeIterator::Next at dom/base/ContentIterator.cpp:1258, when 
+mInclusiveAncestorsOfEndContainer[i].mIsDescendantInShadowTree is true, the local `root` returned by 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, mAllowCrossShadowBoundary) is non-null before executing 
+`root->GetFirstChild()`.
+reported failure: not stated
+what the report's values imply: none given (no explicit null/addr value; only "crash near null" and the stack showing 
+nsINode::GetFirstChild reached from ContentSubtreeIterator::Next).
+what was invalid but not visible at the crash line: `root` was null even though the iterator believed it should dive into a
+shadow root.
+
+## Where it should have been established
+file: dom/base/ContentIterator.cpp
+function: ContentSubtreeIterator::CacheInclusiveAncestorsOfEndContainer
+line: 1011
+why it fails: CacheInclusiveAncestorsOfEndContainer derives AncestorInfo::mIsDescendantInShadowTree from 
+`child->IsShadowRoot()` and stores it for later use, but the later code in Next() assumes that implies 
+`GetShadowRoot(ancestor, ...)` will return a non-null, selectable/web-exposed ShadowRoot. That assumption can be false, so 
+Next() can dereference a null ShadowRoot pointer.
+
+## Explanation
+Selection::SelectFrames iterates a range using ContentSubtreeIterator. ContentSubtreeIterator caches ancestors of the end 
+container and marks where traversal should enter a shadow tree. During Next(), when it reaches such an ancestor it calls 
+ShadowDOMSelectionHelpers::GetShadowRoot(nextNode, ...) and unconditionally dereferences it via root->GetFirstChild(). If 
+GetShadowRootForSelection() returns null for that node (even though the cached flag indicates a shadow-root boundary), this
+becomes a near-null crash.
+
+## Patch summary
+Guard the `root->GetFirstChild()` dereference in ContentSubtreeIterator::Next() by checking `root` and terminating the 
+iterator early if it is unexpectedly null.
+
+## Where the patch executes
+The new NS_WARN_IF(!root) check runs in ContentSubtreeIterator::Next() immediately after computing `root` and before 
+dereferencing it; i.e. it runs at the exact point the condition first becomes false (root null) and therefore runs in time 
+to prevent the crash.
+
+## Why a fix at the crash site would not work
+a fix at the crash site is correct because the crash is the dereference of `root` inside Next(); adding the guard at the 
+dereference is the earliest point that can reliably observe root being null without itself crashing.
+
+## Plan history
+Hypothesis did not change.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.17):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to '/data/FaultLocalizationIndustry/agent_results/bug_1965664_v4batch/trajectory.json'

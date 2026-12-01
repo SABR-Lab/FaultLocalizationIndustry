@@ -1,0 +1,2302 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: 
+['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4chain.yam
+l']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## The chain document — read it first
+
+A static analysis of this crash stack has already been done for you. The
+task names its path. Your FIRST command reads it.
+
+For each frame it gives: the enclosing function with its class and line
+range, the source at the frame's line, and the call site in the caller
+that leads to the frame above. It also marks:
+
+  - NOT AN ANCHOR — frames that cannot be the fault (see step 1).
+  - inlined — frames the compiler folded into one physical frame. They sit
+    nearest the fault, and the field that was invalid often appears only
+    in one of them, not in the crashing function's own source.
+  - repeats #N — the stack recursed; the same function at a deeper nesting
+    level. Normal, and not itself the bug.
+  - "Line N is a comment or blank" — the build attributed the frame to a
+    line that cannot execute. Use the executable line the document names.
+
+It is derived, not authoritative. It resolves frames to source; it does
+not say where the bug is. Three limits:
+  - it only contains what was on the stack. If the condition was broken by
+    code that is not in any frame, the chain cannot show you — follow the
+    state, not the frames.
+  - the fields it lists are matched by name (mFoo/sFoo) with no type
+    checking, so some are locals and some belong to other classes.
+  - the function it names for a frame comes from a parse, not the compiler.
+
+Read the lines it points at yourself. If the source disagrees with the
+document, the source wins and you say so in an OBSERVATION.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The chain document states one under "Anchoring
+frame". Use it unless reading the source contradicts it, and say so if it
+does.
+
+The topmost in-repository frame is NOT always the anchor. Frames that are
+never the fault, and that the chain document marks NOT AN ANCHOR:
+  - crash-reporting machinery, which runs after the fault is detected
+    (MOZ_Crash, RustMozCrash, AnnotateMozCrashReason, assertion reporters);
+  - smart-pointer and container operators the crash passed through
+    (operator*, operator->, operator[]);
+  - accessors whose body is a single return statement.
+Name the anchor as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1836801
+
+**Summary:** crash near null in [@ mozilla::MergeState::ProcessItemFromNewList]
+
+**Component:** Core :: Web Painting
+
+**Severity:** S3
+
+**Crash signature:** mozilla::MergeState::ProcessItemFromNewList, GetPerFrameKey
+| mozilla::MergeState::ProcessItemFromNewList
+
+## Stack trace
+```
+#0   GetPerFrameKey
+      layout/painting/nsDisplayList.h:2189
+#1   mozilla::MergeState::ProcessItemFromNewList(mozilla::nsDisplayItem*, 
+mozilla::Maybe<mozilla::Index<mozilla::MergedListUnits>> const&)
+      layout/painting/RetainedDisplayListBuilder.cpp:465
+#2   
+mozilla::RetainedDisplayListBuilder::MergeDisplayLists(mozilla::nsDisplayList*, 
+mozilla::RetainedDisplayList*, mozilla::RetainedDisplayList*, 
+mozilla::Maybe<mozilla::ActiveScrolledRoot const*>&, mozilla::nsDisplayItem*)
+      layout/painting/RetainedDisplayListBuilder.cpp:848
+#3   mozilla::MergeState::MergeChildLists(mozilla::nsDisplayItem*, 
+mozilla::nsDisplayItem*, mozilla::nsDisplayItem*)
+      layout/painting/RetainedDisplayListBuilder.cpp:527
+#4   mozilla::MergeState::ProcessItemFromNewList(mozilla::nsDisplayItem*, 
+mozilla::Maybe<mozilla::Index<mozilla::MergedListUnits>> const&)
+      layout/painting/RetainedDisplayListBuilder.cpp:496
+#5   
+mozilla::RetainedDisplayListBuilder::MergeDisplayLists(mozilla::nsDisplayList*, 
+mozilla::RetainedDisplayList*, mozilla::RetainedDisplayList*, 
+mozilla::Maybe<mozilla::ActiveScrolledRoot const*>&, mozilla::nsDisplayItem*)
+      layout/painting/RetainedDisplayListBuilder.cpp:848
+#6   mozilla::RetainedDisplayListBuilder::AttemptPartialUpdate(unsigned int)
+      layout/painting/RetainedDisplayListBuilder.cpp:1697
+#7   nsLayoutUtils::PaintFrame(gfxContext*, nsIFrame*, nsRegion const&, unsigned
+int, mozilla::nsDisplayListBuilderMode, nsLayoutUtils::PaintFrameFlags)
+      layout/base/nsLayoutUtils.cpp:3326
+#8   mozilla::PresShell::PaintInternal(nsView*, mozilla::PaintInternalFlags)
+      layout/base/PresShell.cpp:6419
+#9   nsViewManager::ProcessPendingUpdatesPaint(nsIWidget*)
+      view/nsViewManager.cpp:433
+#10  nsViewManager::ProcessPendingUpdatesForView(nsView*, bool)
+      view/nsViewManager.cpp:368
+#11  nsViewManager::ProcessPendingUpdates()
+      view/nsViewManager.cpp:941
+#12  
+nsRefreshDriver::Tick(mozilla::layers::BaseTransactionId<mozilla::VsyncIdType>, 
+mozilla::TimeStamp, nsRefreshDriver::IsExtraTick)
+      layout/base/nsRefreshDriver.cpp:2760
+#13  TickDriver
+      layout/base/nsRefreshDriver.cpp:373
+#14  
+mozilla::RefreshDriverTimer::TickRefreshDrivers(mozilla::layers::BaseTransaction
+Id<mozilla::VsyncIdType>, mozilla::TimeStamp, 
+nsTArray<RefPtr<nsRefreshDriver>>&)
+      layout/base/nsRefreshDriver.cpp:351
+#15  
+mozilla::RefreshDriverTimer::Tick(mozilla::layers::BaseTransactionId<mozilla::Vs
+yncIdType>, mozilla::TimeStamp)
+      layout/base/nsRefreshDriver.cpp:367
+#16  
+mozilla::VsyncRefreshDriverTimer::RunRefreshDrivers(mozilla::layers::BaseTransac
+tionId<mozilla::VsyncIdType>, mozilla::TimeStamp)
+      layout/base/nsRefreshDriver.cpp:911
+#17  
+mozilla::VsyncRefreshDriverTimer::TickRefreshDriver(mozilla::layers::BaseTransac
+tionId<mozilla::VsyncIdType>, mozilla::TimeStamp)
+      layout/base/nsRefreshDriver.cpp:825
+#18  
+mozilla::VsyncRefreshDriverTimer::RefreshDriverVsyncObserver::NotifyVsyncTimerOn
+MainThread()
+      layout/base/nsRefreshDriver.cpp:592
+#19  mozilla::dom::VsyncMainChild::RecvNotify(mozilla::VsyncEvent const&, float 
+const&)
+      dom/ipc/VsyncMainChild.cpp:66
+#20  mozilla::dom::PVsyncChild::OnMessageReceived(IPC::Message const&)
+      ipc/ipdl/PVsyncChild.cpp   [generated]:220
+#21  mozilla::dom::PContentChild::OnMessageReceived(IPC::Message const&)
+      ipc/ipdl/PContentChild.cpp   [generated]:8770
+#22  
+mozilla::ipc::MessageChannel::DispatchAsyncMessage(mozilla::ipc::ActorLifecycleP
+roxy*, IPC::Message const&)
+      ipc/glue/MessageChannel.cpp:1811
+#23  
+mozilla::ipc::MessageChannel::DispatchMessage(mozilla::ipc::ActorLifecycleProxy*
+, mozilla::UniquePtr<IPC::Message, mozilla::DefaultDelete<IPC::Message>>)
+      ipc/glue/MessageChannel.cpp:1736
+#24  
+mozilla::ipc::MessageChannel::RunMessage(mozilla::ipc::ActorLifecycleProxy*, 
+mozilla::ipc::MessageChannel::MessageTask&)
+      ipc/glue/MessageChannel.cpp:1536
+#25  mozilla::ipc::MessageChannel::MessageTask::Run()
+      ipc/glue/MessageChannel.cpp:1634
+#26  mozilla::RunnableTask::Run()
+      xpcom/threads/TaskController.cpp:555
+#27  
+mozilla::TaskController::DoExecuteNextTaskOnlyMainThreadInternal(mozilla::detail
+::BaseAutoLock<mozilla::Mutex&> const&)
+      xpcom/threads/TaskController.cpp:879
+#28  
+mozilla::TaskController::ExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::
+BaseAutoLock<mozilla::Mutex&> const&)
+      xpcom/threads/TaskController.cpp:702
+#29  mozilla::TaskController::ProcessPendingMTTask(bool)
+      xpcom/threads/TaskController.cpp:491
+#30  operator()
+      xpcom/threads/TaskController.cpp:221
+#31  
+mozilla::detail::RunnableFunction<mozilla::TaskController::TaskController()::$_1
+>::Run()
+      xpcom/threads/nsThreadUtils.h:548
+#32  nsThread::ProcessNextEvent(bool, bool*)
+      xpcom/threads/nsThread.cpp:1240
+#33  NS_ProcessNextEvent(nsIThread*, bool)
+      xpcom/threads/nsThreadUtils.cpp:479
+#34  mozilla::ipc::MessagePump::Run(base::MessagePump::Delegate*)
+      ipc/glue/MessagePump.cpp:107
+#35  RunHandler
+      ipc/chromium/src/base/message_loop.cc:361
+#36  MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:343
+#37  nsBaseAppShell::Run()
+      widget/nsBaseAppShell.cpp:148
+#38  XRE_RunAppShell()
+      toolkit/xre/nsEmbedFunctions.cpp:724
+#39  mozilla::ipc::MessagePumpForChildProcess::Run(base::MessagePump::Delegate*)
+      ipc/glue/MessagePump.cpp:235
+#40  RunHandler
+      ipc/chromium/src/base/message_loop.cc:361
+#41  MessageLoop::Run()
+      ipc/chromium/src/base/message_loop.cc:343
+#42  XRE_InitChildProcess(int, char**, XREChildData const*)
+      toolkit/xre/nsEmbedFunctions.cpp:659
+#43  content_process_main
+      browser/app/../../ipc/contentproc/plugin-container.cpp:57
+#44  main
+      browser/app/nsBrowserApp.cpp:375
+#45  __libc_start_call_main
+      csu/../sysdeps/nptl/libc_start_call_main.h:58
+#46  __libc_start_main
+      csu/../csu/libc-start.c:392
+#47  _start 
+(/home/user/workspace/browsers/m-c-20230605094751-fuzzing-debug/firefox-bin+0x58
+7c8) (BuildId: 12ad878cfaa70b2bc4a7191a0344fcaba161fd13)
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp 
+after/layout/painting/Foo.cpp > patch.diff
+
+## Static analysis of the crash stack
+
+A static analysis of this crash stack has been prepared for you at:
+
+    /data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1836801/chai
+n.md
+
+Read it with cat as your first command. It resolves every in-repository frame
+to its enclosing function at this revision, names the anchoring frame, marks
+frames that cannot be the fault, and gives the call site linking each pair.
+It is derived from the stack trace and the source; verify what you use.
+
+Begin by reading the chain document at the path named above with cat.
+Then read the source line at its stated anchoring frame. Do not write your
+plan file yet.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.00):
+```
+cat 
+/data/FaultLocalizationIndustry/stack_trace_analysis/chains/bug_1836801/chain.md
+```
+
+Tool:
+<returncode>
+0
+<output_head>
+# Static analysis of the crash stack — bug 1836801
+
+Parent revision: `c706f3410c62`  
+Frames in trace: 48  ·  in this repository: 40  ·  distinct: 37  ·  inlined: 0
+
+
+**Anchoring frame: `ProcessItemFromNewList`** — 
+`layout/painting/RetainedDisplayListBuilder.cpp:465` (frame #1)
+
+Line numbers are at the parent revision. Frames marked *inlined* share a frame 
+number with the one above: the compiler folded them together, and they sit 
+nearest the fault.
+
+3 of these frames repeat an earlier one at a deeper nesting level — this stack 
+recurses. They are listed in place as one-liners rather than repeated in full. 
+The recursion is normal; it is not itself the bug.
+
+## #0 · crashing frame
+`layout/painting/nsDisplayList.h:2189`
+> line 2189 is not inside any function definition (macro, static init, or the 
+trace line does not match the parent revision)
+```cpp
+     2187 | 
+     2188 |   /**
+>>   2189 |    * Set the nsDisplayList that this item belongs to, and what index
+it is
+     2190 |    * within that list.
+     2191 |    * Temporary state for merging used by RetainedDisplayListBuilder.
+```
+
+## #1 · caller +1
+`layout/painting/RetainedDisplayListBuilder.cpp:465`
+In: **ProcessItemFromNewList** (lines 455–499)
+```cpp
+Maybe<MergedListIndex> ProcessItemFromNewList( nsDisplayItem* aNewItem, const 
+Maybe<MergedListIndex>& aPreviousItem)
+```
+```cpp
+      463 |       nsDisplayItem* oldItem = mOldItems[oldIndex.val].mItem;
+      464 |       MOZ_DIAGNOSTIC_ASSERT(oldItem->GetPerFrameKey() ==
+>>    465 |                                 aNewItem->GetPerFrameKey() &&
+      466 |                             oldItem->Frame() == aNewItem->Frame());
+      467 |       if (!mOldItems[oldIndex.val].IsChanged()) {
+```
+Calls the frame above at line 464: `oldItem->GetPerFrameKey()`
+
+## #2 · caller +2
+`layout/painting/RetainedDisplayListBuilder.cpp:848`
+In: **RetainedDisplayListBuilder::GetModifiedAndFramesWithProps** (lines 
+833–854)
+```cpp
+void RetainedDisplayListBuilder::GetModifiedAndFramesWithProps( 
+nsTArray<nsIFrame*>* aOutModifiedFrames, nsTArray<nsIFrame*>* 
+aOutFramesWithProps)
+```
+```cpp
+      846 |     }
+      847 | 
+>>    848 |     if 
+(flags.contains(RetainedDisplayListData::FrameFlag::HadWillChange)) {
+      849 |       Builder()->RemoveFromWillChangeBudgets(frame);
+      850 |     }
+```
+
+## #3 · caller +3
+`layout/painting/RetainedDisplayListBuilder.cpp:527`
+> line 527 is not inside any function definition (macro, static init, or the 
+trace line does not match the parent revision)
+```cpp
+      525 |     aOutItem->UpdateBounds(mBuilder->Builder());
+      526 |   }
+>>    527 | 
+      528 |   bool ShouldUseNewItem(nsDisplayItem* aNewItem) {
+      529 |     // Generally we want to use the old item when the frame isn't 
+marked as
+```
+
+## #4 · caller +4
+`layout/painting/RetainedDisplayListBuilder.cpp:496`
+In: **ProcessItemFromNewList** (lines 455–499)
+```cpp
+Maybe<MergedListIndex> ProcessItemFromNewList( nsDisplayItem* aNewItem, const 
+Maybe<MergedListIndex>& aPreviousItem)
+```
+```cpp
+      494 |       }
+      495 |     }
+>>    496 |     mResultIsModified = true;
+      497 |     return Some(AddNewNode(aNewItem, Nothing(), 
+Span<MergedListIndex>(),
+      498 |                            aPreviousItem));
+```
+
+## #5 · caller +5 — repeats #2 
+(`RetainedDisplayListBuilder::GetModifiedAndFramesWithProps` at line 848), one 
+nesting level out
+
+## #6 · caller +6
+`layout/painting/RetainedDisplayListBuilder.cpp:1697`
+In: **RetainedDisplayListBuilder::RootOverflowRect** (lines 1695–1707)
+```cpp
+nsRect RetainedDisplayListBuilder::RootOverflowRect() const
+```
+```cpp
+     1695 | nsRect RetainedDisplayListBuilder::RootOverflowRect() const {
+     1696 |   const nsIFrame* rootReferenceFrame = RootReferenceFrame();
+>>   1697 |   nsRect rootOverflowRect = 
+rootReferenceFrame->InkOverflowRectRelativeToSelf();
+     1698 |   const nsPresContext* presContext = 
+rootReferenceFrame->PresContext();
+     1699 |   if (!rootReferenceFrame->GetParent() &&
+```
+
+## #7 · caller +7
+`layout/base/nsLayoutUtils.cpp:3326`
+In: **nsLayoutUtils::PaintFrame** (lines 2900–3375)
+```cpp
+void nsLayoutUtils::PaintFrame(gfxContext* aRenderingContext, nsIFrame* aFrame, 
+const nsRegion& aDirtyRegion, nscolor aBackstop, nsDisplayListBuilderMode 
+aBuilderMode, PaintFrameFlags aFlags)
+```
+
+> **Line 3326 is a comment or blank — it cannot be the faulting line.** The 
+build attributed the frame there; the nearest statement that can execute is line
+3328: `gfxUtils::sDumpPaintFile = savedDumpFile;`. Use 3328, not 3326.
+```cpp
+     3324 |     DumpAfterPaintDisplayList(ss, builder, list);
+     3325 |   }
+>>   3326 | 
+     3327 | #ifdef MOZ_DUMP_PAINTING
+     3328 |   gfxUtils::sDumpPaintFile = savedDumpFile;
+```
+
+## #8 · caller +8
+`layout/base/PresShell.cpp:6419`
+In: **PresShell::PaintInternal** (lines 6372–6509)
+```cpp
+void PresShell::PaintInternal(nsView* aViewToPaint, PaintInternalFlags aFlags)
+```
+```cpp
+     6417 | 
+     6418 |   WindowRenderer* renderer = 
+aViewToPaint->GetWidget()->GetWindowRenderer();
+>
+<output_tail>
+      700 |           !mIdleTaskManager->mCurrentSuspended) {
+      701 |         MOZ_ASSERT(considerIdle, "Why is mIdleTaskManager not 
+suspended?");
+>>    702 |         // Check whether the idle tasks were really needed to make 
+our "we have
+      703 |         // an unsuspended task" decision.  If they were, we need to 
+force-enable
+      704 |         // idle tasks until we run our next task.
+```
+
+## #29 · caller +27
+`xpcom/threads/TaskController.cpp:491`
+In: **TaskController::WaitForTaskOrMessage** (lines 490–496)
+```cpp
+void TaskController::WaitForTaskOrMessage()
+```
+```cpp
+      489 | 
+      490 | void TaskController::WaitForTaskOrMessage() {
+>>    491 |   MutexAutoLock lock(mGraphMutex);
+      492 |   while (!mMayHaveMainThreadTask) {
+      493 |     AUTO_PROFILER_LABEL("TaskController::WaitForTaskOrMessage", 
+IDLE);
+```
+
+## #30 · caller +28
+`xpcom/threads/TaskController.cpp:221`
+In: **ThreadFuncPoolThread** (lines 217–221)
+```cpp
+void ThreadFuncPoolThread(void* aIndex)
+```
+```cpp
+      219 |   delete reinterpret_cast<int32_t*>(aIndex);
+      220 |   TaskController::Get()->RunPoolThread();
+>>    221 | }
+      222 | 
+      223 | TaskController::TaskController()
+```
+
+## #32 · caller +29
+`xpcom/threads/nsThread.cpp:1240`
+In: **nsThread::ProcessNextEvent** (lines 1060–1245)
+```cpp
+NS_IMETHODIMP nsThread::ProcessNextEvent(bool aMayWait, bool* aResult)
+```
+```cpp
+     1238 |     }
+     1239 |     noJSAPI.reset();
+>>   1240 |   }
+     1241 | 
+     1242 |   --mNestedEventLoopDepth;
+```
+
+## #33 · caller +30
+`xpcom/threads/nsThreadUtils.cpp:479`
+In: **NS_ProcessNextEvent** (lines 472–481)
+```cpp
+bool NS_ProcessNextEvent(nsIThread* aThread, bool aMayWait)
+```
+```cpp
+      477 |     }
+      478 |   }
+>>    479 |   bool val;
+      480 |   return NS_SUCCEEDED(aThread->ProcessNextEvent(aMayWait, &val)) && 
+val;
+      481 | }
+```
+Calls the frame above at line 480: `aThread->ProcessNextEvent(aMayWait, &val)`
+
+## #34 · caller +31
+`ipc/glue/MessagePump.cpp:107`
+In: **MessagePump::Run** (lines 68–113)
+```cpp
+void MessagePump::Run(MessagePump::Delegate* aDelegate)
+```
+```cpp
+      105 | 
+      106 |     // This will either sleep or process an event.
+>>    107 |     NS_ProcessNextEvent(thisThread, true);
+      108 |   }
+      109 | 
+```
+Calls the frame above at line 85: `NS_ProcessNextEvent(thisThread, false)`
+
+## #35 · caller +32
+`ipc/chromium/src/base/message_loop.cc:361`
+In: **MessageLoop::RunHandler** (lines 353–364)
+```cpp
+void MessageLoop::RunHandler()
+```
+```cpp
+      359 |     return;
+      360 |   }
+>>    361 | #endif
+      362 | 
+      363 |   RunInternal();
+```
+
+## #36 · caller +33
+`ipc/chromium/src/base/message_loop.cc:343`
+In: **MessageLoop::Run** (lines 343–346)
+```cpp
+void MessageLoop::Run()
+```
+```cpp
+      341 | }
+      342 | 
+>>    343 | void MessageLoop::Run() {
+      344 |   AutoRunState save_state(this);
+      345 |   RunHandler();
+```
+Calls the frame above at line 345: `RunHandler()`
+
+## #37 · caller +34
+`widget/nsBaseAppShell.cpp:148`
+In: **nsBaseAppShell::Run** (lines 141–154)
+```cpp
+NS_IMETHODIMP nsBaseAppShell::Run(void)
+```
+```cpp
+      146 |   nsIThread* thread = NS_GetCurrentThread();
+      147 | 
+>>    148 |   MessageLoop::current()->Run();
+      149 | 
+      150 |   NS_ProcessPendingEvents(thread);
+```
+Calls the frame above at line 148: `MessageLoop::current()->Run()`
+
+## #38 · caller +35
+`toolkit/xre/nsEmbedFunctions.cpp:724`
+In: **XRE_ShutdownChildProcess** (lines 715–739)
+```cpp
+void XRE_ShutdownChildProcess()
+```
+
+> **Line 724 is a comment or blank — it cannot be the faulting line.** The build
+attributed the frame there; the nearest statement that can execute is line 727: 
+`MessageLoop::current()->Quit();`. Use 727, not 724.
+```cpp
+      722 |   //  (1) UI loop starts quitting
+      723 |   //  (2) UI loop returns from Run() in XRE_InitChildProcess()
+>>    724 |   //  (3) ProcessChild goes out of scope and terminates the IO 
+thread
+      725 |   //  (4) ProcessChild joins the IO thread
+      726 |   //  (5) exit()
+```
+
+## #39 · caller +36
+`ipc/glue/MessagePump.cpp:235`
+In: **MessagePumpForChildProcess::Run** (lines 227–269)
+```cpp
+void MessagePumpForChildProcess::Run(base::MessagePump::Delegate* aDelegate)
+```
+```cpp
+      233 | 
+      234 |     mFirstRun = false;
+>>    235 |     if (NS_FAILED(XRE_RunAppShell())) {
+      236 |       NS_WARNING("Failed to run app shell?!");
+      237 |     }
+```
+
+## #40 · caller +37 — repeats #35 (`MessageLoop::RunHandler` at line 361), one 
+nesting level out
+
+## #41 · caller +38 — repeats #36 (`MessageLoop::Run` at line 343), one nesting 
+level out
+
+## #42 · caller +39
+`toolkit/xre/nsEmbedFunctions.cpp:659`
+In: **XRE_InitChildProcess** (lines 256–659)
+```cpp
+nsresult XRE_InitChildProcess(int aArgc, char* aArgv[], const XREChildData* 
+aChildData)
+```
+```cpp
+      657 | 
+      658 |   return XRE_DeinitCommandLine();
+>>    659 | }
+      660 | 
+      661 | MessageLoop* XRE_GetIOMessageLoop() {
+```
+Calls the frame above at line 647: `uiMessageLoop.MessageLoop::Run()`
+
+<elided_chars>
+8603
+<warning>
+Output too long.
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+sed -n '440,490p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba | sed 
+-n '15,35p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+    15  
+    16    Maybe<MergedListIndex> ProcessItemFromNewList(
+    17        nsDisplayItem* aNewItem, const Maybe<MergedListIndex>& 
+aPreviousItem) {
+    18      OldListIndex oldIndex;
+    19      MOZ_DIAGNOSTIC_ASSERT(aNewItem->HasModifiedFrame() ==
+    20                            HasModifiedFrame(aNewItem));
+    21      if (!aNewItem->HasModifiedFrame() &&
+    22          HasMatchingItemInOldList(aNewItem, &oldIndex)) {
+    23        mBuilder->Metrics()->mRebuiltItems++;
+    24        nsDisplayItem* oldItem = mOldItems[oldIndex.val].mItem;
+    25        MOZ_DIAGNOSTIC_ASSERT(oldItem->GetPerFrameKey() ==
+    26                                  aNewItem->GetPerFrameKey() &&
+    27                              oldItem->Frame() == aNewItem->Frame());
+    28        if (!mOldItems[oldIndex.val].IsChanged()) {
+    29          MOZ_DIAGNOSTIC_ASSERT(!mOldItems[oldIndex.val].IsUsed());
+    30          nsDisplayItem* destItem;
+    31          if (ShouldUseNewItem(aNewItem)) {
+    32            destItem = aNewItem;
+    33          } else {
+    34            destItem = oldItem;
+    35            // The building rect can depend on the overflow rect (when the
+parent
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.02):
+```
+sed -n '2160,2210p' layout/painting/nsDisplayList.h | nl -ba | sed -n '20,60p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+    20      return mItemFlags.contains(ItemFlag::ModifiedFrame);
+    21    }
+    22  
+    23    void SetModifiedFrame(bool aModified) {
+    24      SetItemFlag(ItemFlag::ModifiedFrame, aModified);
+    25    }
+    26  
+    27    bool HasDeletedFrame() const;
+    28  
+    29    /**
+    30     * Set the nsDisplayList that this item belongs to, and what index it 
+is
+    31     * within that list.
+    32     * Temporary state for merging used by RetainedDisplayListBuilder.
+    33     */
+    34    void SetOldListIndex(nsDisplayList* aList, OldListIndex aIndex,
+    35                         uint32_t aListKey, uint32_t aNestingDepth) {
+    36  #ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+    37      mOldListKey = aListKey;
+    38      mOldNestingDepth = aNestingDepth;
+    39  #endif
+    40      mOldList = reinterpret_cast<uintptr_t>(aList);
+    41      mOldListIndex = aIndex;
+    42    }
+    43  
+    44    bool GetOldListIndex(nsDisplayList* aList, uint32_t aListKey,
+    45                         OldListIndex* aOutIndex) {
+    46      if (mOldList != reinterpret_cast<uintptr_t>(aList)) {
+    47  #ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+    48        MOZ_CRASH_UNSAFE_PRINTF(
+    49            "Item found was in the wrong list! type %d "
+    50            "(outer type was %d at depth %d, now is %d)",
+    51            GetPerFrameKey(), mOldListKey, mOldNestingDepth, aListKey);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+sed -n '2210,2250p' layout/painting/nsDisplayList.h | nl -ba | sed -n '1,60p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1            GetPerFrameKey(), mOldListKey, mOldNestingDepth, aListKey);
+     2  #endif
+     3        return false;
+     4      }
+     5      *aOutIndex = mOldListIndex;
+     6      return true;
+     7    }
+     8  
+     9    /**
+    10     * Returns the display list containing the children of this display 
+item.
+    11     * The children may be in a different coordinate system than this 
+item.
+    12     */
+    13    virtual RetainedDisplayList* GetChildren() const { return nullptr; }
+    14    bool HasChildren() const { return GetChildren(); }
+    15  
+    16    /**
+    17     * Display items with children may return true here. This causes the
+    18     * display list iterator to descend into the child display list.
+    19     */
+    20    virtual bool ShouldFlattenAway(nsDisplayListBuilder* aBuilder) {
+    21      return false;
+    22    }
+    23  
+    24    virtual bool CreatesStackingContextHelper() { return false; }
+    25  
+    26    /**
+    27     * Returns true if this item can be moved asynchronously on the 
+compositor,
+    28     * see RetainedDisplayListBuilder.cpp comments.
+    29     */
+    30    virtual bool CanMoveAsync() { return false; }
+    31  
+    32   protected:
+    33    // This is never instantiated directly (it has pure virtual methods), 
+so no
+    34    // need to count constructors and destructors.
+    35    nsDisplayItem(nsDisplayListBuilder* aBuilder, nsIFrame* aFrame);
+    36    nsDisplayItem(nsDisplayListBuilder* aBuilder, nsIFrame* aFrame,
+    37                  const ActiveScrolledRoot* aActiveScrolledRoot);
+    38  
+    39    /**
+    40     * The custom copy-constructor is implemented to prevent copying the 
+saved
+    41     * state of the item.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.02):
+```
+grep -n "GetPerFrameKey" -n layout/painting/nsDisplayList.h | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+2140:  uint32_t GetPerFrameKey() const {
+2210:          GetPerFrameKey(), mOldListKey, mOldNestingDepth, aListKey);
+2291:  // to make our GetPerFrameKey unique.
+2454:   * matching GetPerFrameKey()/mFrame pair to the current item.
+2732:    return GetPerFrameKey() == aOther->GetPerFrameKey() &&
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 6, $0.03):
+```
+sed -n '2128,2152p' layout/painting/nsDisplayList.h | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1     * identify their type. We use the type for other purposes too.
+     2     */
+     3    DisplayItemType GetType() const {
+     4      MOZ_ASSERT(mType != DisplayItemType::TYPE_ZERO,
+     5                 "Display item should have a valid type!");
+     6      return mType;
+     7    }
+     8  
+     9    /**
+    10     * Pairing this with the Frame() pointer gives a key that
+    11     * uniquely identifies this display item in the display item tree.
+    12     */
+    13    uint32_t GetPerFrameKey() const {
+    14      // The top 8 bits are the page index
+    15      // The middle 16 bits of the per frame key uniquely identify the 
+display
+    16      // item when there are more than one item of the same type for a 
+frame.
+    17      // The low 8 bits are the display item type.
+    18      return (static_cast<uint32_t>(mExtraPageForPageNum)
+    19              << (TYPE_BITS + (sizeof(mPerFrameIndex) * 8))) |
+    20             (static_cast<uint32_t>(mPerFrameIndex) << TYPE_BITS) |
+    21             static_cast<uint32_t>(mType);
+    22    }
+    23  
+    24    /**
+    25     * Returns true if this item was reused during display list merging.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.03):
+```
+sed -n '450,505p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1          mResultIsModified(false) {
+     2      mMergedDAG.EnsureCapacityFor(mOldDAG);
+     3      MOZ_RELEASE_ASSERT(mOldItems.Length() == mOldDAG.Length());
+     4    }
+     5  
+     6    Maybe<MergedListIndex> ProcessItemFromNewList(
+     7        nsDisplayItem* aNewItem, const Maybe<MergedListIndex>& 
+aPreviousItem) {
+     8      OldListIndex oldIndex;
+     9      MOZ_DIAGNOSTIC_ASSERT(aNewItem->HasModifiedFrame() ==
+    10                            HasModifiedFrame(aNewItem));
+    11      if (!aNewItem->HasModifiedFrame() &&
+    12          HasMatchingItemInOldList(aNewItem, &oldIndex)) {
+    13        mBuilder->Metrics()->mRebuiltItems++;
+    14        nsDisplayItem* oldItem = mOldItems[oldIndex.val].mItem;
+    15        MOZ_DIAGNOSTIC_ASSERT(oldItem->GetPerFrameKey() ==
+    16                                  aNewItem->GetPerFrameKey() &&
+    17                              oldItem->Frame() == aNewItem->Frame());
+    18        if (!mOldItems[oldIndex.val].IsChanged()) {
+    19          MOZ_DIAGNOSTIC_ASSERT(!mOldItems[oldIndex.val].IsUsed());
+    20          nsDisplayItem* destItem;
+    21          if (ShouldUseNewItem(aNewItem)) {
+    22            destItem = aNewItem;
+    23          } else {
+    24            destItem = oldItem;
+    25            // The building rect can depend on the overflow rect (when the
+parent
+    26            // frame is position:fixed), which can change without 
+invalidating
+    27            // the frame/items. If we're using the old item, copy the 
+building
+    28            // rect across from the new item.
+    29            oldItem->SetBuildingRect(aNewItem->GetBuildingRect());
+    30          }
+    31  
+    32          MergeChildLists(aNewItem, oldItem, destItem);
+    33  
+    34          AutoTArray<MergedListIndex, 2> directPredecessors =
+    35              ProcessPredecessorsOfOldNode(oldIndex);
+    36          MergedListIndex newIndex = AddNewNode(
+    37              destItem, Some(oldIndex), directPredecessors, 
+aPreviousItem);
+    38          mOldItems[oldIndex.val].AddedMatchToMergedList(mBuilder, 
+newIndex);
+    39          if (destItem == aNewItem) {
+    40            oldItem->Destroy(mBuilder->Builder());
+    41          } else {
+    42            aNewItem->Destroy(mBuilder->Builder());
+    43          }
+    44          return Some(newIndex);
+    45        }
+    46      }
+    47      mResultIsModified = true;
+    48      return Some(AddNewNode(aNewItem, Nothing(), Span<MergedListIndex>(),
+    49                             aPreviousItem));
+    50    }
+    51  
+    52    void MergeChildLists(nsDisplayItem* aNewItem, nsDisplayItem* aOldItem,
+    53                         nsDisplayItem* aOutItem) {
+    54      if (!aOutItem->GetChildren()) {
+    55        return;
+    56      }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.04):
+```
+sed -n '505,575p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1      }
+     2  
+     3      Maybe<const ActiveScrolledRoot*> containerASRForChildren;
+     4      nsDisplayList empty(mBuilder->Builder());
+     5      const bool modified = mBuilder->MergeDisplayLists(
+     6          aNewItem ? aNewItem->GetChildren() : &empty, 
+aOldItem->GetChildren(),
+     7          aOutItem->GetChildren(), containerASRForChildren, aOutItem);
+     8      if (modified) {
+     9        aOutItem->InvalidateCachedChildInfo(mBuilder->Builder());
+    10        UpdateASR(aOutItem, containerASRForChildren);
+    11        mResultIsModified = true;
+    12      } else if (aOutItem == aNewItem) {
+    13        // If nothing changed, but we copied the contents across to
+    14        // the new item, then also copy the ASR data.
+    15        CopyASR(aOldItem, aNewItem);
+    16      }
+    17      // Ideally we'd only UpdateBounds if something changed, but
+    18      // nsDisplayWrapList also uses this to update the clip chain for the
+    19      // current ASR, which gets reset during RestoreState(), so we always
+need
+    20      // to run it again.
+    21      aOutItem->UpdateBounds(mBuilder->Builder());
+    22    }
+    23  
+    24    bool ShouldUseNewItem(nsDisplayItem* aNewItem) {
+    25      // Generally we want to use the old item when the frame isn't marked
+as
+    26      // modified so that any cached information on the item (or 
+referencing the
+    27      // item) gets retained. Quite a few FrameLayerBuilder performance
+    28      // improvements benefit by this. Sometimes, however, we can end up 
+where the
+    29      // new item paints something different from the old item, even 
+though we
+    30      // haven't modified the frame, and it's hard to fix. In these cases 
+we just
+    31      // always use the new item to be safe.
+    32      DisplayItemType type = aNewItem->GetType();
+    33      if (type == DisplayItemType::TYPE_CANVAS_BACKGROUND_COLOR ||
+    34          type == DisplayItemType::TYPE_SOLID_COLOR) {
+    35        // The canvas background color item can paint the color from 
+another
+    36        // frame, and even though we schedule a paint, we don't mark the 
+canvas
+    37        // frame as invalid.
+    38        return true;
+    39      }
+    40  
+    41      if (type == DisplayItemType::TYPE_TABLE_BORDER_COLLAPSE) {
+    42        // We intentionally don't mark the root table frame as modified 
+when a
+    43        // subframe changes, even though the border collapse item for the 
+root
+    44        // frame is what paints the changed border. Marking the root frame
+as
+    45        // modified would rebuild display items for the whole table area, 
+and we
+    46        // don't want that.
+    47        return true;
+    48      }
+    49  
+    50      if (type == DisplayItemType::TYPE_TEXT_OVERFLOW) {
+    51        // Text overflow marker items are created with the wrapping block 
+as their
+    52        // frame, and have an index value to note which line they are 
+created for.
+    53        // Their rendering can change if the items on that line change, 
+which may
+    54        // not mark the block as modified. We rebuild them if we build any
+item on
+    55        // the line, so we should always get new items if they might have 
+changed
+    56        // rendering, and it's easier to just use the new items rather 
+than
+    57        // computing if we actually need them.
+    58        return true;
+    59      }
+    60  
+    61      if (type == DisplayItemType::TYPE_SUBDOCUMENT ||
+    62          type == DisplayItemType::TYPE_STICKY_POSITION) {
+    63        // nsDisplaySubDocument::mShouldFlatten can change without an 
+invalidation
+    64        // (and is the reason we unconditionally build the subdocument 
+item), so
+    65        // always use the new one to make sure we get the right value.
+    66        // Same for |nsDisplayStickyPosition::mShouldFlatten|.
+    67        return true;
+    68      }
+    69  
+    70      if (type == DisplayItemType::TYPE_CARET) {
+    71        // The caret can change position while still being owned by the 
+same frame
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.04):
+```
+grep -n "HasMatchingItemInOldList" -n 
+layout/painting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+461:        HasMatchingItemInOldList(aNewItem, &oldIndex)) {
+615:  bool HasMatchingItemInOldList(nsDisplayItem* aItem, OldListIndex* 
+aOutIndex) {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.05):
+```
+sed -n '600,660p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1        }
+     2  
+     3        AutoTArray<MergedListIndex, 2> directPredecessors =
+     4            ResolveNodeIndexesOldToMerged(
+     5                mOldDAG.GetDirectPredecessors(OldListIndex(i)));
+     6        ProcessOldNode(OldListIndex(i), std::move(directPredecessors));
+     7      }
+     8  
+     9      RetainedDisplayList result(mBuilder->Builder());
+    10      result.AppendToTop(&mMergedItems);
+    11      result.mDAG = std::move(mMergedDAG);
+    12      MOZ_RELEASE_ASSERT(result.mDAG.Length() == result.Length());
+    13      return result;
+    14    }
+    15  
+    16    bool HasMatchingItemInOldList(nsDisplayItem* aItem, OldListIndex* 
+aOutIndex) {
+    17      // Look for an item that matches aItem's frame and per-frame-key, 
+but isn't
+    18      // the same item.
+    19      uint32_t outerKey = mOuterItem ? mOuterItem->GetPerFrameKey() : 0;
+    20      nsIFrame* frame = aItem->Frame();
+    21      for (nsDisplayItem* i : frame->DisplayItems()) {
+    22        if (i != aItem && i->Frame() == frame &&
+    23            i->GetPerFrameKey() == aItem->GetPerFrameKey()) {
+    24          if (i->GetOldListIndex(mOldList, outerKey, aOutIndex)) {
+    25            return true;
+    26          }
+    27        }
+    28      }
+    29      return false;
+    30    }
+    31  
+    32  #ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+    33    bool HasModifiedFrame(nsDisplayItem* aItem) {
+    34      nsIFrame* stopFrame = mOuterItem ? mOuterItem->Frame() : nullptr;
+    35      return AnyContentAncestorModified(aItem->FrameForInvalidation(), 
+stopFrame);
+    36    }
+    37  #endif
+    38  
+    39    void UpdateContainerASR(nsDisplayItem* aItem) {
+    40      mContainerASR = SelectContainerASR(
+    41          aItem->GetClipChain(), aItem->GetActiveScrolledRoot(), 
+mContainerASR);
+    42    }
+    43  
+    44    MergedListIndex AddNewNode(
+    45        nsDisplayItem* aItem, const Maybe<OldListIndex>& aOldIndex,
+    46        Span<const MergedListIndex> aDirectPredecessors,
+    47        const Maybe<MergedListIndex>& aExtraDirectPredecessor) {
+    48      UpdateContainerASR(aItem);
+    49      aItem->NotifyUsed(mBuilder->Builder());
+    50  
+    51  #ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+    52      for (nsDisplayItem* i : aItem->Frame()->DisplayItems()) {
+    53        if (i->Frame() == aItem->Frame() &&
+    54            i->GetPerFrameKey() == aItem->GetPerFrameKey()) {
+    55          MOZ_DIAGNOSTIC_ASSERT(!i->IsMergedItem());
+    56        }
+    57      }
+    58  
+    59      aItem->SetMergedPreProcessed(true, false);
+    60  #endif
+    61  
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.05):
+```
+grep -n "NotifyUsed" -n layout/painting/nsDisplayList.h | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+2740:  virtual void NotifyUsed(nsDisplayListBuilder* aBuilder) {}
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.06):
+```
+grep -n "DisplayItems()" -n layout/generic/nsIFrame.h | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+4820:  DisplayItemArray& DisplayItems() { return mDisplayItems; }
+4821:  const DisplayItemArray& DisplayItems() const { return mDisplayItems; }
+4826:  bool HasDisplayItems();
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.08):
+```
+sed -n '4805,4835p' layout/generic/nsIFrame.h | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1                                  aSize.AsLengthPercentage())};
+     2      }
+     3      auto length = ToExtremumLength(aSize);
+     4      MOZ_ASSERT(length, "This doesn't handle none / auto");
+     5      Maybe<nscoord> availbleISizeOverride;
+     6      if (aSize.IsFitContentFunction()) {
+     7        
+availbleISizeOverride.emplace(aSize.AsFitContentFunction().Resolve(
+     8            aContainingBlockSize.ISize(aWM)));
+     9      }
+    10      return ComputeISizeValue(aRenderingContext, aWM, 
+aContainingBlockSize,
+    11                               aContentEdgeToBoxSizing, 
+aBoxSizingToMarginEdge,
+    12                               length.valueOr(ExtremumLength::MinContent),
+    13                               availbleISizeOverride, aSizeOverrides, 
+aFlags);
+    14    }
+    15  
+    16    DisplayItemArray& DisplayItems() { return mDisplayItems; }
+    17    const DisplayItemArray& DisplayItems() const { return mDisplayItems; }
+    18  
+    19    void AddDisplayItem(nsDisplayItem* aItem);
+    20    bool RemoveDisplayItem(nsDisplayItem* aItem);
+    21    void RemoveDisplayItemDataForDeletion();
+    22    bool HasDisplayItems();
+    23    bool HasDisplayItem(nsDisplayItem* aItem);
+    24    bool HasDisplayItem(uint32_t aKey);
+    25  
+    26    static void PrintDisplayList(nsDisplayListBuilder* aBuilder,
+    27                                 const nsDisplayList& aList,
+    28                                 bool aDumpHtml = false);
+    29    static void PrintDisplayList(nsDisplayListBuilder* aBuilder,
+    30                                 const nsDisplayList& aList,
+    31                                 std::stringstream& aStream,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.08):
+```
+grep -n "void AddDisplayItem" -n layout/generic/nsFrame.cpp 
+layout/generic/nsIFrame.cpp 2>/dev/null | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.09):
+```
+grep -Rsn "AddDisplayItem\(nsDisplayItem\*" layout/generic | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+grep: Unmatched ( or \(
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.09):
+```
+grep -Rsn "AddDisplayItem" layout/generic | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/nsIFrame.cpp:970:void nsIFrame::AddDisplayItem(nsDisplayItem* 
+aItem) {
+layout/generic/nsIFrame.h:4823:  void AddDisplayItem(nsDisplayItem* aItem);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.09):
+```
+sed -n '940,1010p' layout/generic/nsIFrame.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1        if (imgRequestProxy* req = image.GetImageRequest()) {
+     2          aCallback(req);
+     3        }
+     4      }
+     5    }
+     6  }
+     7  
+     8  static void AddAndRemoveImageAssociations(
+     9      ImageLoader& aImageLoader, nsIFrame* aFrame,
+    10      const nsStyleImageLayers* aOldLayers,
+    11      const nsStyleImageLayers* aNewLayers) {
+    12    // If the old context had a background-image image, or mask-image 
+image,
+    13    // and new context does not have the same image, clear the image load
+    14    // notifier (which keeps the image loading, if it still is) for the 
+frame.
+    15    // We want to do this conservatively because some frames paint their
+    16    // backgrounds from some other frame's style data, and we don't want
+    17    // to clear those notifiers unless we have to.  (They'll be reset
+    18    // when we paint, although we could miss a notification in that
+    19    // interval.)
+    20    if (aOldLayers && aFrame->HasImageRequest()) {
+    21      CompareLayers(aOldLayers, aNewLayers, [&](imgRequestProxy* aReq) {
+    22        aImageLoader.DisassociateRequestFromFrame(aReq, aFrame);
+    23      });
+    24    }
+    25  
+    26    CompareLayers(aNewLayers, aOldLayers, [&](imgRequestProxy* aReq) {
+    27      aImageLoader.AssociateRequestToFrame(aReq, aFrame);
+    28    });
+    29  }
+    30  
+    31  void nsIFrame::AddDisplayItem(nsDisplayItem* aItem) {
+    32    MOZ_DIAGNOSTIC_ASSERT(!mDisplayItems.Contains(aItem));
+    33    mDisplayItems.AppendElement(aItem);
+    34  #ifdef ACCESSIBILITY
+    35    if (nsAccessibilityService* accService = GetAccService()) {
+    36      accService->NotifyOfPossibleBoundsChange(PresShell(), mContent);
+    37    }
+    38  #endif
+    39  }
+    40  
+    41  bool nsIFrame::RemoveDisplayItem(nsDisplayItem* aItem) {
+    42    return mDisplayItems.RemoveElement(aItem);
+    43  }
+    44  
+    45  bool nsIFrame::HasDisplayItems() { return !mDisplayItems.IsEmpty(); }
+    46  
+    47  bool nsIFrame::HasDisplayItem(nsDisplayItem* aItem) {
+    48    return mDisplayItems.Contains(aItem);
+    49  }
+    50  
+    51  bool nsIFrame::HasDisplayItem(uint32_t aKey) {
+    52    for (nsDisplayItem* i : mDisplayItems) {
+    53      if (i->GetPerFrameKey() == aKey) {
+    54        return true;
+    55      }
+    56    }
+    57    return false;
+    58  }
+    59  
+    60  template <typename Condition>
+    61  static void DiscardDisplayItems(nsIFrame* aFrame, Condition aCondition) 
+{
+    62    for (nsDisplayItem* i : aFrame->DisplayItems()) {
+    63      // Only discard items that are invalidated by this frame, as we're 
+only
+    64      // guaranteed to rebuild those items. Table background items are 
+created by
+    65      // the relevant table part, but have the cell frame as the primary 
+frame,
+    66      // and we don't want to remove them if this is the cell.
+    67      if (aCondition(i) && i->FrameForInvalidation() == aFrame) {
+    68        i->SetCantBeReused();
+    69      }
+    70    }
+    71  }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.10):
+```
+grep -Rsn "SetOldListIndex(" layout/painting | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/painting/RetainedDisplayListBuilder.cpp:244:    
+item->SetOldListIndex(aList, OldListIndex(i), aCallerKey, aNestingDepth);
+layout/painting/nsDisplayList.h:2193:  void SetOldListIndex(nsDisplayList* 
+aList, OldListIndex aIndex,
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.10):
+```
+sed -n '220,270p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1        if (initializeOldItems) {
+     2          aList->mOldItems.AppendElement(OldItemInfo(nullptr));
+     3        } else {
+     4          MOZ_RELEASE_ASSERT(aList->mOldItems[i].mItem == item);
+     5          aList->mOldItems[i].mItem = nullptr;
+     6        }
+     7  
+     8        item->Destroy(&mBuilder);
+     9        Metrics()->mRemovedItems++;
+    10  
+    11        i++;
+    12        aUpdated = PartialUpdateResult::Updated;
+    13        continue;
+    14      }
+    15  
+    16      if (initializeOldItems) {
+    17        aList->mOldItems.AppendElement(OldItemInfo(item));
+    18      }
+    19  
+    20      // If we're not going to keep the list linked, then this old item 
+entry
+    21      // is the only pointer to the item. Let it know that it now strongly
+    22      // owns the item, so it can destroy it if it goes away.
+    23      aList->mOldItems[i].mOwnsItem = !aKeepLinked;
+    24  
+    25      item->SetOldListIndex(aList, OldListIndex(i), aCallerKey, 
+aNestingDepth);
+    26  
+    27      nsIFrame* f = item->Frame();
+    28  
+    29      if (item->GetChildren()) {
+    30        // If children inside this list were invalid, then we'd have 
+walked the
+    31        // ancestors and set ForceDescendIntoVisible on the current frame.
+If an
+    32        // ancestor is modified, then we'll throw this away entirely. 
+Either way,
+    33        // we won't need to run merging on this sublist, and we can keep 
+the items
+    34        // linked into their display list.
+    35        // The caret can move without invalidating, but we always set the 
+force
+    36        // descend into frame state bit on that frame, so check for that 
+too.
+    37        // TODO: AGR marking below can call MarkFrameForDisplayIfVisible 
+and make
+    38        // us think future siblings need to be merged, even though we 
+don't really
+    39        // need to.
+    40        bool keepLinked = aKeepLinked;
+    41        nsIFrame* invalid = item->FrameForInvalidation();
+    42        if (!invalid->ForceDescendIntoIfVisible() &&
+    43            
+!invalid->HasAnyStateBits(NS_FRAME_FORCE_DISPLAY_LIST_DESCEND_INTO)) {
+    44          keepLinked = true;
+    45        }
+    46  
+    47        // If this item's frame is an AGR (can be moved asynchronously by 
+the
+    48        // compositor), then use that frame for descendants. Also pass the
+ASR
+    49        // for that item, so that descendants can compare to see if any 
+new
+    50        // ASRs have been pushed since.
+    51        nsIFrame* asyncAncestor = aAsyncAncestor;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.11):
+```
+sed -n '180,255p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1      aList->mOldItems.SetCapacity(aList->Length());
+     2    } else {
+     3      MOZ_RELEASE_ASSERT(!initializeDAG);
+     4    }
+     5  
+     6    MOZ_RELEASE_ASSERT(
+     7        initializeDAG ||
+     8        aList->mDAG.Length() ==
+     9            (initializeOldItems ? aList->Length() : 
+aList->mOldItems.Length()));
+    10  
+    11    nsDisplayList out(Builder());
+    12  
+    13    size_t i = 0;
+    14    while (nsDisplayItem* item = aList->RemoveBottom()) {
+    15  #ifdef MOZ_DIAGNOSTIC_ASSERT_ENABLED
+    16      item->SetMergedPreProcessed(false, true);
+    17  #endif
+    18  
+    19      // If we have a previously initialized old items list, then it can 
+differ
+    20      // from the current list due to items removed for having a deleted 
+frame.
+    21      // We can't easily remove these, since the DAG has entries for those
+indices
+    22      // and it's hard to rewrite in-place.
+    23      // Skip over entries with no current item to keep the iterations in 
+sync.
+    24      if (!initializeOldItems) {
+    25        while (!aList->mOldItems[i].mItem) {
+    26          i++;
+    27        }
+    28      }
+    29  
+    30      if (initializeDAG) {
+    31        if (i == 0) {
+    32          aList->mDAG.AddNode(Span<const MergedListIndex>());
+    33        } else {
+    34          MergedListIndex previous(i - 1);
+    35          aList->mDAG.AddNode(Span<const MergedListIndex>(&previous, 1));
+    36        }
+    37      }
+    38  
+    39      if (!item->CanBeReused() || item->HasDeletedFrame() ||
+    40          AnyContentAncestorModified(item->FrameForInvalidation(), 
+aOuterFrame)) {
+    41        if (initializeOldItems) {
+    42          aList->mOldItems.AppendElement(OldItemInfo(nullptr));
+    43        } else {
+    44          MOZ_RELEASE_ASSERT(aList->mOldItems[i].mItem == item);
+    45          aList->mOldItems[i].mItem = nullptr;
+    46        }
+    47  
+    48        item->Destroy(&mBuilder);
+    49        Metrics()->mRemovedItems++;
+    50  
+    51        i++;
+    52        aUpdated = PartialUpdateResult::Updated;
+    53        continue;
+    54      }
+    55  
+    56      if (initializeOldItems) {
+    57        aList->mOldItems.AppendElement(OldItemInfo(item));
+    58      }
+    59  
+    60      // If we're not going to keep the list linked, then this old item 
+entry
+    61      // is the only pointer to the item. Let it know that it now strongly
+    62      // owns the item, so it can destroy it if it goes away.
+    63      aList->mOldItems[i].mOwnsItem = !aKeepLinked;
+    64  
+    65      item->SetOldListIndex(aList, OldListIndex(i), aCallerKey, 
+aNestingDepth);
+    66  
+    67      nsIFrame* f = item->Frame();
+    68  
+    69      if (item->GetChildren()) {
+    70        // If children inside this list were invalid, then we'd have 
+walked the
+    71        // ancestors and set ForceDescendIntoVisible on the current frame.
+If an
+    72        // ancestor is modified, then we'll throw this away entirely. 
+Either way,
+    73        // we won't need to run merging on this sublist, and we can keep 
+the items
+    74        // linked into their display list.
+    75        // The caret can move without invalidating, but we always set the 
+force
+    76        // descend into frame state bit on that frame, so check for that 
+too.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.11):
+```
+grep -Rsn "ProcessItemFromNewList" 
+layout/painting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+455:  Maybe<MergedListIndex> ProcessItemFromNewList(
+825:    previousItemIndex = merge.ProcessItemFromNewList(item, 
+previousItemIndex);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.12):
+```
+sed -n '780,875p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1      }
+     2    }
+     3  }
+     4  #endif
+     5  
+     6  /**
+     7   * Takes two display lists and merges them into an output list.
+     8   *
+     9   * Display lists wthout an explicit DAG are interpreted as linear DAGs 
+(with a
+    10   * maximum of one direct predecessor and one direct successor per node).
+We add
+    11   * the two DAGs together, and then output the topological sorted 
+ordering as the
+    12   * final display list.
+    13   *
+    14   * Once we've merged a list, we then retain the DAG (as part of the
+    15   * RetainedDisplayList object) to use for future merges.
+    16   */
+    17  bool RetainedDisplayListBuilder::MergeDisplayLists(
+    18      nsDisplayList* aNewList, RetainedDisplayList* aOldList,
+    19      RetainedDisplayList* aOutList,
+    20      mozilla::Maybe<const mozilla::ActiveScrolledRoot*>& 
+aOutContainerASR,
+    21      nsDisplayItem* aOuterItem) {
+    22    AUTO_PROFILER_LABEL_CATEGORY_PAIR(GRAPHICS_DisplayListMerging);
+    23  
+    24    if (!aOldList->IsEmpty()) {
+    25      // If we still have items in the actual list, then it is because
+    26      // PreProcessDisplayList decided that it was sure it can't be 
+modified. We
+    27      // can just use it directly, and throw any new items away.
+    28  
+    29      aNewList->DeleteAll(&mBuilder);
+    30  #ifdef DEBUG
+    31      VerifyNotModified(aOldList);
+    32  #endif
+    33  
+    34      if (aOldList != aOutList) {
+    35        *aOutList = std::move(*aOldList);
+    36      }
+    37  
+    38      return false;
+    39    }
+    40  
+    41    MergeState merge(this, *aOldList, aOuterItem);
+    42  
+    43    Maybe<MergedListIndex> previousItemIndex;
+    44    for (nsDisplayItem* item : aNewList->TakeItems()) {
+    45      Metrics()->mNewItems++;
+    46      previousItemIndex = merge.ProcessItemFromNewList(item, 
+previousItemIndex);
+    47    }
+    48  
+    49    *aOutList = merge.Finalize();
+    50    aOutContainerASR = merge.mContainerASR;
+    51    return merge.mResultIsModified;
+    52  }
+    53  
+    54  void RetainedDisplayListBuilder::GetModifiedAndFramesWithProps(
+    55      nsTArray<nsIFrame*>* aOutModifiedFrames,
+    56      nsTArray<nsIFrame*>* aOutFramesWithProps) {
+    57    for (auto it = Data()->ConstIterator(); !it.Done(); it.Next()) {
+    58      nsIFrame* frame = it.Key();
+    59      const RetainedDisplayListData::FrameFlags& flags = it.Data();
+    60  
+    61      if (flags.contains(RetainedDisplayListData::FrameFlag::Modified)) {
+    62        aOutModifiedFrames->AppendElement(frame);
+    63      }
+    64  
+    65      if (flags.contains(RetainedDisplayListData::FrameFlag::HasProps)) {
+    66        aOutFramesWithProps->AppendElement(frame);
+    67      }
+    68  
+    69      if 
+(flags.contains(RetainedDisplayListData::FrameFlag::HadWillChange)) {
+    70        Builder()->RemoveFromWillChangeBudgets(frame);
+    71      }
+    72    }
+    73  
+    74    Data()->Clear();
+    75  }
+    76  
+    77  // ComputeRebuildRegion  debugging
+    78  // #define CRR_DEBUG 1
+    79  #if CRR_DEBUG
+    80  #  define CRR_LOG(...) printf_stderr(__VA_ARGS__)
+    81  #else
+    82  #  define CRR_LOG(...)
+    83  #endif
+    84  
+    85  static nsDisplayItem* GetFirstDisplayItemWithChildren(nsIFrame* aFrame) 
+{
+    86    for (nsDisplayItem* i : aFrame->DisplayItems()) {
+    87      if (i->HasDeletedFrame() || i->Frame() != aFrame) {
+    88        // The main frame for the display item has been deleted or the 
+display
+    89        // item belongs to another frame.
+    90        continue;
+    91      }
+    92  
+    93      if (i->HasChildren()) {
+    94        return static_cast<nsDisplayItem*>(i);
+    95      }
+    96    }
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.13):
+```
+grep -Rsn "SetOldListIndex(aList" -n 
+layout/painting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+244:    item->SetOldListIndex(aList, OldListIndex(i), aCallerKey, 
+aNestingDepth);
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.14):
+```
+mkdir -p /data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain && 
+cat > /data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain/plan.md 
+<< 'PLANEOF'
+## Violated condition
+proposition: aNewItem->Frame() is non-null at the point ProcessItemFromNewList 
+calls aNewItem->GetPerFrameKey() (and later uses 
+aNewItem->Frame()->DisplayItems()).
+evidence: crash signature includes GetPerFrameKey; anchor frame #1 
+layout/painting/RetainedDisplayListBuilder.cpp:465 evaluates 
+aNewItem->GetPerFrameKey() inside MOZ_DIAGNOSTIC_ASSERT.
+
+## Where it should have been established
+file: layout/painting/RetainedDisplayListBuilder.cpp
+function: RetainedDisplayListBuilder::MergeDisplayLists
+line: 846 (loop over aNewList->TakeItems(), calling 
+merge.ProcessItemFromNewList(item,...))
+why it fails: aNewList can contain nsDisplayItem entries whose primary frame has
+been cleared/deleted (Frame() == nullptr), but MergeDisplayLists forwards them 
+into MergeState::ProcessItemFromNewList without filtering; the diagnostic assert
+then dereferences the null frame when computing the per-frame key.
+
+## Hypothesis
+Some display item types can survive into the new list after their frame is 
+destroyed/cleared, and the merge code assumes Frame() is always valid; adding a 
+guard to drop such items before merging prevents the null dereference.
+
+## Would refute this
+Seeing an invariant or assertion in MergeDisplayLists (or nsDisplayList 
+iteration) that guarantees item->Frame() is never null at this stage, or 
+evidence that GetPerFrameKey does not touch the frame and cannot crash on null.
+PLANEOF
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.14):
+```
+sed -n '832,860p' layout/painting/RetainedDisplayListBuilder.cpp | nl -ba
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1  
+     2  void RetainedDisplayListBuilder::GetModifiedAndFramesWithProps(
+     3      nsTArray<nsIFrame*>* aOutModifiedFrames,
+     4      nsTArray<nsIFrame*>* aOutFramesWithProps) {
+     5    for (auto it = Data()->ConstIterator(); !it.Done(); it.Next()) {
+     6      nsIFrame* frame = it.Key();
+     7      const RetainedDisplayListData::FrameFlags& flags = it.Data();
+     8  
+     9      if (flags.contains(RetainedDisplayListData::FrameFlag::Modified)) {
+    10        aOutModifiedFrames->AppendElement(frame);
+    11      }
+    12  
+    13      if (flags.contains(RetainedDisplayListData::FrameFlag::HasProps)) {
+    14        aOutFramesWithProps->AppendElement(frame);
+    15      }
+    16  
+    17      if 
+(flags.contains(RetainedDisplayListData::FrameFlag::HadWillChange)) {
+    18        Builder()->RemoveFromWillChangeBudgets(frame);
+    19      }
+    20    }
+    21  
+    22    Data()->Clear();
+    23  }
+    24  
+    25  // ComputeRebuildRegion  debugging
+    26  // #define CRR_DEBUG 1
+    27  #if CRR_DEBUG
+    28  #  define CRR_LOG(...) printf_stderr(__VA_ARGS__)
+    29  #else
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.15):
+```
+python - <<'PY'
+import itertools
+path='layout/painting/RetainedDisplayListBuilder.cpp'
+start=780; end=860
+for i,line in enumerate(open(path),1):
+    if start<=i<=end:
+        print(f"{i}:\t{line.rstrip()}")
+PY
+```
+
+Tool:
+<returncode>
+127
+<output>
+/bin/sh: 1: python: not found
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.15):
+```
+nl -ba layout/painting/RetainedDisplayListBuilder.cpp | sed -n '800,860p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   800      nsDisplayItem* aOuterItem) {
+   801    AUTO_PROFILER_LABEL_CATEGORY_PAIR(GRAPHICS_DisplayListMerging);
+   802  
+   803    if (!aOldList->IsEmpty()) {
+   804      // If we still have items in the actual list, then it is because
+   805      // PreProcessDisplayList decided that it was sure it can't be 
+modified. We
+   806      // can just use it directly, and throw any new items away.
+   807  
+   808      aNewList->DeleteAll(&mBuilder);
+   809  #ifdef DEBUG
+   810      VerifyNotModified(aOldList);
+   811  #endif
+   812  
+   813      if (aOldList != aOutList) {
+   814        *aOutList = std::move(*aOldList);
+   815      }
+   816  
+   817      return false;
+   818    }
+   819  
+   820    MergeState merge(this, *aOldList, aOuterItem);
+   821  
+   822    Maybe<MergedListIndex> previousItemIndex;
+   823    for (nsDisplayItem* item : aNewList->TakeItems()) {
+   824      Metrics()->mNewItems++;
+   825      previousItemIndex = merge.ProcessItemFromNewList(item, 
+previousItemIndex);
+   826    }
+   827  
+   828    *aOutList = merge.Finalize();
+   829    aOutContainerASR = merge.mContainerASR;
+   830    return merge.mResultIsModified;
+   831  }
+   832  
+   833  void RetainedDisplayListBuilder::GetModifiedAndFramesWithProps(
+   834      nsTArray<nsIFrame*>* aOutModifiedFrames,
+   835      nsTArray<nsIFrame*>* aOutFramesWithProps) {
+   836    for (auto it = Data()->ConstIterator(); !it.Done(); it.Next()) {
+   837      nsIFrame* frame = it.Key();
+   838      const RetainedDisplayListData::FrameFlags& flags = it.Data();
+   839  
+   840      if (flags.contains(RetainedDisplayListData::FrameFlag::Modified)) {
+   841        aOutModifiedFrames->AppendElement(frame);
+   842      }
+   843  
+   844      if (flags.contains(RetainedDisplayListData::FrameFlag::HasProps)) {
+   845        aOutFramesWithProps->AppendElement(frame);
+   846      }
+   847  
+   848      if 
+(flags.contains(RetainedDisplayListData::FrameFlag::HadWillChange)) {
+   849        Builder()->RemoveFromWillChangeBudgets(frame);
+   850      }
+   851    }
+   852  
+   853    Data()->Clear();
+   854  }
+   855  
+   856  // ComputeRebuildRegion  debugging
+   857  // #define CRR_DEBUG 1
+   858  #if CRR_DEBUG
+   859  #  define CRR_LOG(...) printf_stderr(__VA_ARGS__)
+   860  #else
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain; mkdir
+-p $RESULTS/before/layout/painting $RESULTS/after/layout/painting; cp 
+layout/painting/RetainedDisplayListBuilder.cpp $RESULTS/before/layout/painting/;
+cp layout/painting/RetainedDisplayListBuilder.cpp 
+$RESULTS/after/layout/painting/
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.17):
+```
+grep -n "for (nsDisplayItem\* item : aNewList->TakeItems())" -n 
+/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain/after/layout/p
+ainting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+823:  for (nsDisplayItem* item : aNewList->TakeItems()) {
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.18):
+```
+perl -0777 -pe 's/for \(nsDisplayItem\* item : aNewList->TakeItems\(\)\) 
+\{\n\s*Metrics\(\)->mNewItems\+\+;\n\s*previousItemIndex = 
+merge\.ProcessItemFromNewList\(item, previousItemIndex\);\n\s*\}/for 
+(nsDisplayItem* item : aNewList->TakeItems()) {\n    Metrics()->mNewItems++;\n\n
+if (MOZ_UNLIKELY(!item->Frame())) {\n      \/\/ Some items can survive into the 
+display list after their owning frame\n      \/\/ has been cleared/deleted. 
+Retained display list merging assumes a\n      \/\/ valid primary frame for 
+hashing/matching (GetPerFrameKey + Frame()).\n      item->Destroy(&mBuilder);\n 
+Metrics()->mRemovedItems++;\n      continue;\n    }\n\n    previousItemIndex = 
+merge.ProcessItemFromNewList(item, previousItemIndex);\n  }/s' -i 
+/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain/after/layout/p
+ainting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+255
+<output>
+Backslash found where operator expected at -e line 1, near "n\"
+Regexp modifiers "/d" and "/l" are mutually exclusive at -e line 1, at end of 
+line
+Unknown regexp modifier "/t" at -e line 1, at end of line
+Regexp modifier "/d" may not appear twice at -e line 1, at end of line
+syntax error at -e line 1, near "item :"
+syntax error at -e line 1, near "n\"
+Missing right curly or square bracket at -e line 1, within string
+Execution of -e aborted due to compilation errors.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 31, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain; perl 
+-i -pe 'if($.==825){$_="\n    if (MOZ_UNLIKELY(!item->Frame())) {\n      // Some
+items can survive into the display list after their owning frame\n      // has 
+been cleared/deleted. Retained display list merging assumes a\n      // valid 
+primary frame for hashing/matching (GetPerFrameKey + Frame()).\n      
+item->Destroy(&mBuilder);\n      Metrics()->mRemovedItems++;\n      continue;\n 
+}\n\n".$_}' $RESULTS/after/layout/painting/RetainedDisplayListBuilder.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 32, $0.19):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain; nl 
+-ba $RESULTS/after/layout/painting/RetainedDisplayListBuilder.cpp | sed -n 
+'815,840p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   815      }
+   816  
+   817      return false;
+   818    }
+   819  
+   820    MergeState merge(this, *aOldList, aOuterItem);
+   821  
+   822    Maybe<MergedListIndex> previousItemIndex;
+   823    for (nsDisplayItem* item : aNewList->TakeItems()) {
+   824      Metrics()->mNewItems++;
+   825  
+   826      if (MOZ_UNLIKELY(!item->Frame())) {
+   827        // Some items can survive into the display list after their owning
+frame
+   828        // has been cleared/deleted. Retained display list merging assumes
+a
+   829        // valid primary frame for hashing/matching (GetPerFrameKey + 
+Frame()).
+   830        item->Destroy(&mBuilder);
+   831        Metrics()->mRemovedItems++;
+   832        continue;
+   833      }
+   834  
+   835      previousItemIndex = merge.ProcessItemFromNewList(item, 
+previousItemIndex);
+   836    }
+   837  
+   838    *aOutList = merge.Finalize();
+   839    aOutContainerASR = merge.mContainerASR;
+   840    return merge.mResultIsModified;
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 33, $0.20):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain; cd 
+$RESULTS && diff -u before/layout/painting/RetainedDisplayListBuilder.cpp 
+after/layout/painting/RetainedDisplayListBuilder.cpp > patch.diff; wc -l 
+patch.diff && head -n 40 patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+19 patch.diff
+--- before/layout/painting/RetainedDisplayListBuilder.cpp       2026-10-14 
+16:06:01.066030234 +0000
++++ after/layout/painting/RetainedDisplayListBuilder.cpp        2026-10-14 
+16:06:09.762044754 +0000
+@@ -822,6 +822,16 @@
+   Maybe<MergedListIndex> previousItemIndex;
+   for (nsDisplayItem* item : aNewList->TakeItems()) {
+     Metrics()->mNewItems++;
++
++    if (MOZ_UNLIKELY(!item->Frame())) {
++      // Some items can survive into the display list after their owning frame
++      // has been cleared/deleted. Retained display list merging assumes a
++      // valid primary frame for hashing/matching (GetPerFrameKey + Frame()).
++      item->Destroy(&mBuilder);
++      Metrics()->mRemovedItems++;
++      continue;
++    }
++
+     previousItemIndex = merge.ProcessItemFromNewList(item, previousItemIndex);
+   }
+ 
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 34, $0.21):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain; cat >
+$RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #1
+file:line: layout/painting/RetainedDisplayListBuilder.cpp:465
+source line: aNewItem->GetPerFrameKey() &&
+
+## Violated condition
+proposition: In MergeState::ProcessItemFromNewList, aNewItem->Frame() is 
+non-null at the point where ProcessItemFromNewList evaluates 
+aNewItem->GetPerFrameKey() (and later uses aNewItem->Frame() for 
+matching/iteration).
+reported failure: not stated (crash signature only: crash near null in [@ 
+mozilla::MergeState::ProcessItemFromNewList], GetPerFrameKey | 
+mozilla::MergeState::ProcessItemFromNewList)
+what the report's values imply: none given
+what was invalid but not visible at the crash line: aNewItem's mFrame was null 
+(or otherwise invalid), which is not mentioned on the assert line itself.
+
+## Where it should have been established
+file: layout/painting/RetainedDisplayListBuilder.cpp
+function: RetainedDisplayListBuilder::MergeDisplayLists
+line: 823
+why it fails: MergeDisplayLists iterates the new list (aNewList->TakeItems()) 
+and unconditionally passes each item into MergeState::ProcessItemFromNewList. If
+the new list contains an item with a cleared/deleted primary frame 
+(item->Frame() == nullptr), the merge logic will still try to hash/match it by 
+(GetPerFrameKey(), Frame()), triggering a near-null crash.
+
+## Explanation
+Retained display list merging assumes every incoming nsDisplayItem has a live 
+primary frame because matching uses the (GetPerFrameKey(), Frame()) pair. When a
+frame has been cleared/deleted but an item referencing it still ends up in the 
+new list, MergeDisplayLists forwards it into MergeState::ProcessItemFromNewList.
+The diagnostic assert at line 465 evaluates aNewItem->GetPerFrameKey() (and also
+uses aNewItem->Frame() on the same code path), which crashes when the item's 
+frame pointer is null.
+
+## Patch summary
+Add a defensive filter in RetainedDisplayListBuilder::MergeDisplayLists to 
+destroy and drop any new-list items with item->Frame() == nullptr before calling
+into MergeState::ProcessItemFromNewList.
+
+## Where the patch executes
+The new guard runs inside RetainedDisplayListBuilder::MergeDisplayLists, before 
+calling merge.ProcessItemFromNewList(item, previousItemIndex). That is earlier 
+than the point where the violated condition is relied on (inside 
+ProcessItemFromNewList), so it runs in time to prevent the null dereference.
+
+## Why a fix at the crash site would not work
+The crash occurs while evaluating the (debug) assertion expression that already 
+dereferences the invalid state; adding further checks inside 
+ProcessItemFromNewList would still risk touching the null frame in existing 
+logic. Filtering the item before entering merge logic avoids that.
+
+## Plan history
+Initial hypothesis (null Frame() on aNewItem reaching ProcessItemFromNewList) 
+did not change.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #1
+file:line: layout/painting/RetainedDisplayListBuilder.cpp:465
+source line: aNewItem->GetPerFrameKey() &&
+
+## Violated condition
+proposition: In MergeState::ProcessItemFromNewList, aNewItem->Frame() is 
+non-null at the point where ProcessItemFromNewList evaluates 
+aNewItem->GetPerFrameKey() (and later uses aNewItem->Frame() for 
+matching/iteration).
+reported failure: not stated (crash signature only: crash near null in [@ 
+mozilla::MergeState::ProcessItemFromNewList], GetPerFrameKey | 
+mozilla::MergeState::ProcessItemFromNewList)
+what the report's values imply: none given
+what was invalid but not visible at the crash line: aNewItem's mFrame was null 
+(or otherwise invalid), which is not mentioned on the assert line itself.
+
+## Where it should have been established
+file: layout/painting/RetainedDisplayListBuilder.cpp
+function: RetainedDisplayListBuilder::MergeDisplayLists
+line: 823
+why it fails: MergeDisplayLists iterates the new list (aNewList->TakeItems()) 
+and unconditionally passes each item into MergeState::ProcessItemFromNewList. If
+the new list contains an item with a cleared/deleted primary frame 
+(item->Frame() == nullptr), the merge logic will still try to hash/match it by 
+(GetPerFrameKey(), Frame()), triggering a near-null crash.
+
+## Explanation
+Retained display list merging assumes every incoming nsDisplayItem has a live 
+primary frame because matching uses the (GetPerFrameKey(), Frame()) pair. When a
+frame has been cleared/deleted but an item referencing it still ends up in the 
+new list, MergeDisplayLists forwards it into MergeState::ProcessItemFromNewList.
+The diagnostic assert at line 465 evaluates aNewItem->GetPerFrameKey() (and also
+uses aNewItem->Frame() on the same code path), which crashes when the item's 
+frame pointer is null.
+
+## Patch summary
+Add a defensive filter in RetainedDisplayListBuilder::MergeDisplayLists to 
+destroy and drop any new-list items with item->Frame() == nullptr before calling
+into MergeState::ProcessItemFromNewList.
+
+## Where the patch executes
+The new guard runs inside RetainedDisplayListBuilder::MergeDisplayLists, before 
+calling merge.ProcessItemFromNewList(item, previousItemIndex). That is earlier 
+than the point where the violated condition is relied on (inside 
+ProcessItemFromNewList), so it runs in time to prevent the null dereference.
+
+## Why a fix at the crash site would not work
+The crash occurs while evaluating the (debug) assertion expression that already 
+dereferences the invalid state; adding further checks inside 
+ProcessItemFromNewList would still risk touching the null frame in existing 
+logic. Filtering the item before entering merge logic avoids that.
+
+## Plan history
+Initial hypothesis (null Frame() on aNewItem reaching ProcessItemFromNewList) 
+did not change.
+
+────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 35, $0.22):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to 
+'/data/FaultLocalizationIndustry/agent_results/bug_1836801_v4chain/trajectory.js
+on'

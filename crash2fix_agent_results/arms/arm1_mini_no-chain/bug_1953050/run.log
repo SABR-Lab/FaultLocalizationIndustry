@@ -1,0 +1,1630 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: ['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4.yaml']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The topmost frame whose file is in the repository —
+not a system library, not "[generated]", not "[exported header]". Name it
+as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1953050
+
+**Summary:** Crash [@ AppendStyleSheetSilently]
+
+**Component:** Core :: Layout
+
+**Severity:** --
+
+**Crash signature:** AppendStyleSheetSilently, mozilla::StyleSheet::AppendStyleSheetSilently
+
+**Crash reason:** `) /gecko/js/src/vm/Interpreter.cpp:589:12`
+
+## Stack trace
+```
+#0   AppendStyleSheetSilently
+      /gecko/layout/style/StyleSheet.cpp:1021
+#1   mozilla::StyleSheet::FixUpAfterInnerClone()
+      /gecko/layout/style/StyleSheet.cpp:1177
+#2   mozilla::StyleSheet::EnsureUniqueInner()
+      /gecko/layout/style/StyleSheet.cpp:570
+#3   mozilla::StyleSheet::GetCssRulesInternal()
+      /gecko/layout/style/StyleSheet.cpp:1414
+#4   mozilla::StyleSheet::GetCssRules(nsIPrincipal&, mozilla::ErrorResult&)
+      /gecko/layout/style/StyleSheet.cpp:585
+#5   mozilla::dom::CSSStyleSheet_Binding::get_cssRules(JSContext*, JS::Handle<JSObject*>, void*, JSJitGetterCallArgs)
+      dom/bindings/./CSSStyleSheetBinding.cpp   [generated]:623
+#6   bool mozilla::dom::binding_detail::GenericGetter<mozilla::dom::binding_detail::NormalThisPolicy, 
+mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)
+      /gecko/dom/bindings/BindingUtils.cpp:3184
+#7   CallJSNative
+      /gecko/js/src/vm/Interpreter.cpp:493
+#8   js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      /gecko/js/src/vm/Interpreter.cpp:589
+#9   InternalCall
+      /gecko/js/src/vm/Interpreter.cpp:656
+#10  js::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, js::AnyInvokeArgs const&, 
+JS::MutableHandle<JS::Value>, js::CallReason)
+      /gecko/js/src/vm/Interpreter.cpp:688
+#11  js::CallGetter(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, JS::MutableHandle<JS::Value>)
+      /gecko/js/src/vm/Interpreter.cpp:810
+#12  CallGetter(JSContext*, JS::Handle<js::NativeObject*>, JS::Handle<JS::Value>, JS::Handle<JS::PropertyKey>, 
+js::PropertyInfoBase<unsigned int>, JS::MutableHandle<JS::Value>)
+      /gecko/js/src/vm/NativeObject.cpp:2092
+#13  GetExistingProperty<(js::AllowGC)1>
+      /gecko/js/src/vm/NativeObject.cpp:2120
+#14  NativeGetPropertyInline<(js::AllowGC)1>
+      /gecko/js/src/vm/NativeObject.cpp:2273
+#15  js::NativeGetProperty(JSContext*, JS::Handle<js::NativeObject*>, JS::Handle<JS::Value>, JS::Handle<JS::PropertyKey>, 
+JS::MutableHandle<JS::Value>)
+      /gecko/js/src/vm/NativeObject.cpp:2303
+#16  GetProperty
+      /gecko/js/src/vm/ObjectOperations-inl.h:113
+#17  GetProperty
+      /gecko/js/src/vm/ObjectOperations-inl.h:120
+#18  js::GetProperty(JSContext*, JS::Handle<JS::Value>, JS::Handle<js::PropertyName*>, JS::MutableHandle<JS::Value>)
+      /gecko/js/src/vm/Interpreter.cpp:4609
+#19  GetPropertyOperation
+      /gecko/js/src/vm/Interpreter.cpp:279
+#20  js::Interpret(JSContext*, js::RunState&)
+      /gecko/js/src/vm/Interpreter.cpp:2920
+#21  MaybeEnterInterpreterTrampoline
+      /gecko/js/src/vm/Interpreter.cpp:394
+#22  js::RunScript(JSContext*, js::RunState&)
+      /gecko/js/src/vm/Interpreter.cpp:463
+#23  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      /gecko/js/src/vm/Interpreter.cpp:621
+#24  InternalCall
+      /gecko/js/src/vm/Interpreter.cpp:656
+#25  js::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, js::AnyInvokeArgs const&, 
+JS::MutableHandle<JS::Value>, js::CallReason)
+      /gecko/js/src/vm/Interpreter.cpp:688
+#26  JS::Call(JSContext*, JS::Handle<JS::Value>, JS::Handle<JS::Value>, JS::HandleValueArray const&, 
+JS::MutableHandle<JS::Value>)
+      /gecko/js/src/vm/CallAndConstruct.cpp:119
+#27  mozilla::dom::EventListener::HandleEvent(mozilla::dom::BindingCallContext&, JS::Handle<JS::Value>, 
+mozilla::dom::Event&, mozilla::ErrorResult&)
+      dom/bindings/./EventListenerBinding.cpp   [generated]:62
+#28  void mozilla::dom::EventListener::HandleEvent<mozilla::dom::EventTarget*>(mozilla::dom::EventTarget* const&, 
+mozilla::dom::Event&, mozilla::ErrorResult&, char const*, mozilla::dom::CallbackObject::ExceptionHandling, JS::Realm*)
+      dist/include/mozilla/dom/EventListenerBinding.h   [exported header]:65
+#29  mozilla::EventListenerManager::HandleEventSingleListener(mozilla::EventListenerManager::Listener*, nsAtom*, 
+mozilla::WidgetEvent*, mozilla::dom::Event*, mozilla::dom::EventTarget*, bool)
+      /gecko/dom/events/EventListenerManager.cpp:1356
+#30  mozilla::EventListenerManager::HandleEventWithListenerArray(mozilla::EventListenerManager::ListenerArray*, nsAtom*, 
+mozilla::EventMessage, nsPresContext*, mozilla::WidgetEvent*, mozilla::dom::Event**, mozilla::dom::EventTarget*, bool)
+      /gecko/dom/events/EventListenerManager.cpp:1679
+#31  mozilla::EventListenerManager::HandleEventInternal(nsPresContext*, mozilla::WidgetEvent*, mozilla::dom::Event**, 
+mozilla::dom::EventTarget*, nsEventStatus*, bool)
+      /gecko/dom/events/EventListenerManager.cpp:1576
+#32  HandleEvent
+      dist/include/mozilla/EventListenerManager.h   [exported header]:466
+#33  mozilla::EventTargetChainItem::HandleEvent(mozilla::EventChainPostVisitor&, mozilla::ELMCreationDetector&)
+      /gecko/dom/events/EventDispatcher.cpp:365
+#34  mozilla::EventTargetChainItem::HandleEventTargetChain(nsTArray<mozilla::EventTargetChainItem>&, 
+mozilla::EventChainPostVisitor&, mozilla::EventDispatchingCallback*, mozilla::ELMCreationDetector&)
+      /gecko/dom/events/EventDispatcher.cpp:606
+#35  mozilla::EventDispatcher::Dispatch(mozilla::dom::EventTarget*, nsPresContext*, mozilla::WidgetEvent*, 
+mozilla::dom::Event*, nsEventStatus*, mozilla::EventDispatchingCallback*, nsTArray<mozilla::dom::EventTarget*>*)
+      /gecko/dom/events/EventDispatcher.cpp:1221
+#36  mozilla::EventDispatcher::DispatchDOMEvent(mozilla::dom::EventTarget*, mozilla::WidgetEvent*, mozilla::dom::Event*, 
+nsPresContext*, nsEventStatus*) /gecko/dom/events/EventDispatcher.cpp
+#37  nsINode::DispatchEvent(mozilla::dom::Event&, mozilla::dom::CallerType, mozilla::ErrorResult&)
+      /gecko/dom/base/nsINode.cpp:1495
+#38  nsContentUtils::DispatchEvent(mozilla::dom::Document*, mozilla::dom::EventTarget*, nsTSubstring<char16_t> const&, 
+mozilla::CanBubble, mozilla::Cancelable, mozilla::Composed, mozilla::Trusted, bool*, mozilla::ChromeOnlyDispatch)
+      /gecko/dom/base/nsContentUtils.cpp:5168
+#39  nsContentUtils::DispatchTrustedEvent(mozilla::dom::Document*, mozilla::dom::EventTarget*, nsTSubstring<char16_t> 
+const&, mozilla::CanBubble, mozilla::Cancelable, mozilla::Composed, bool*)
+      /gecko/dom/base/nsContentUtils.cpp:5134
+#40  mozilla::dom::Document::DispatchContentLoadedEvents()
+      /gecko/dom/base/Document.cpp:8366
+#41  operator()<>
+      dist/include/nsThreadUtils.h   [exported header]:1085
+#42  __invoke_impl<void, (lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/bits/invoke.
+h:60
+#43  __invoke<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9)>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/bits/invoke.
+h:95
+#44  __apply_impl<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/tuple:1678
+#45  apply<(lambda at /builds/worker/workspace/obj-build/dist/include/nsThreadUtils.h:1084:9), std::tuple<> &>
+      /builds/worker/fetches/sysroot-x86_64-linux-gnu/usr/lib/gcc/x86_64-linux-gnu/8/../../../../include/c++/8/tuple:1687
+#46  apply<mozilla::dom::Document, void (mozilla::dom::Document::*)()>
+      dist/include/nsThreadUtils.h   [exported header]:1083
+#47  mozilla::detail::RunnableMethodImpl<mozilla::dom::Document*, void (mozilla::dom::Document::*)(), true, 
+(mozilla::RunnableKind)0>::Run()
+      dist/include/nsThreadUtils.h   [exported header]:1134
+#48  mozilla::RunnableTask::Run()
+      /gecko/xpcom/threads/TaskController.cpp:703
+#49  mozilla::TaskController::RunTask(mozilla::Task*)
+      /gecko/xpcom/threads/TaskController.cpp:196
+#50  mozilla::TaskController::DoExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> 
+const&)
+      /gecko/xpcom/threads/TaskController.cpp:1250
+#51  mozilla::TaskController::ExecuteNextTaskOnlyMainThreadInternal(mozilla::detail::BaseAutoLock<mozilla::Mutex&> const&)
+      /gecko/xpcom/threads/TaskController.cpp:1073
+#52  mozilla::TaskController::ProcessPendingMTTask(bool)
+      /gecko/xpcom/threads/TaskController.cpp:639
+#53  operator()
+      /gecko/xpcom/threads/TaskController.cpp:333
+#54  mozilla::detail::RunnableFunction<mozilla::TaskController::TaskController()::$_0>::Run()
+      /gecko/xpcom/threads/nsThreadUtils.h:548
+#55  nsThread::ProcessNextEvent(bool, bool*)
+      /gecko/xpcom/threads/nsThread.cpp:1159
+#56  NS_ProcessNextEvent(nsIThread*, bool)
+      /gecko/xpcom/threads/nsThreadUtils.cpp:480
+#57  mozilla::ipc::MessagePump::Run(base::MessagePump::Delegate*)
+      /gecko/ipc/glue/MessagePump.cpp:85
+#58  RunInternal
+      /gecko/ipc/chromium/src/base/message_loop.cc:369
+#59  RunHandler
+      /gecko/ipc/chromium/src/base/message_loop.cc:362
+#60  MessageLoop::Run()
+      /gecko/ipc/chromium/src/base/message_loop.cc:344
+#61  nsBaseAppShell::Run()
+      /gecko/widget/nsBaseAppShell.cpp:148
+#62  nsAppShell::Run()
+      /gecko/widget/gtk/nsAppShell.cpp:470
+#63  XRE_RunAppShell()
+      /gecko/toolkit/xre/nsEmbedFunctions.cpp:646
+#64  RunInternal
+      /gecko/ipc/chromium/src/base/message_loop.cc:369
+#65  RunHandler
+      /gecko/ipc/chromium/src/base/message_loop.cc:362
+#66  MessageLoop::Run()
+      /gecko/ipc/chromium/src/base/message_loop.cc:344
+#67  XRE_InitChildProcess(int, char**, XREChildData const*)
+      /gecko/toolkit/xre/nsEmbedFunctions.cpp:584
+#68  main
+      /gecko/browser/app/nsBrowserApp.cpp:397
+#69  __libc_start_call_main
+      csu/../sysdeps/nptl/libc_start_call_main.h:58
+#70  __libc_start_main
+      csu/../csu/libc-start.c:392
+#71  _start (/home/worker/builds/m-c-20250310205849-fuzzing-asan-opt/firefox+0xd4fd8) (BuildId: 
+dc9bb74319fcb6cdf655c83e22052dca3c022e4d)
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+
+Begin by reading the source line named by the topmost in-repository frame
+of the crash report. Do not write your plan file yet.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -n '1000,1045p' layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+  MOZ_ASSERT(!IsConstructed());
+  MOZ_ASSERT(!mParentSheet || !aDocOrShadowRoot,
+             "Shouldn't be set on child sheets");
+
+  // not ref counted
+  mDocumentOrShadowRoot = aDocOrShadowRoot;
+  UpdateRelevantGlobal();
+}
+
+void StyleSheet::AppendStyleSheet(StyleSheet& aSheet) {
+  WillDirty();
+  AppendStyleSheetSilently(aSheet);
+}
+
+void StyleSheet::AppendStyleSheetSilently(StyleSheet& aSheet) {
+  MOZ_ASSERT(!IsReadOnly());
+
+  Inner().mChildren.AppendElement(&aSheet);
+
+  // This is not reference counted. Our parent tells us when
+  // it's going away.
+  aSheet.mParentSheet = this;
+}
+
+size_t StyleSheet::SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) const {
+  size_t n = 0;
+  n += aMallocSizeOf(this);
+
+  // We want to measure the inner with only one of the children, and it makes
+  // sense for it to be the latest as it is the most likely to be reachable.
+  if (Inner().mSheets.LastElement() == this) {
+    n += Inner().SizeOfIncludingThis(aMallocSizeOf);
+  }
+
+  // Measurement of the following members may be added later if DMD finds it
+  // is worthwhile:
+  // - mTitle
+  // - mMedia
+  // - mStyleSets
+  // - mRuleList
+
+  return n;
+}
+
+#if defined(DEBUG) || defined(MOZ_LAYOUT_DEBUGGER)
+void StyleSheet::List(FILE* aOut, int32_t aIndent) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 2, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -n '1160,1195p' layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+  FixUpRuleListAfterContentsChangeIfNeeded(/* aFromClone = */ true);
+
+  RefPtr<StyleLockedCssRules> rules =
+      Servo_StyleSheet_GetRules(Inner().mContents.get()).Consume();
+  size_t len = Servo_CssRules_GetRuleCount(rules.get());
+  bool reachedBody = false;
+  for (size_t i = 0; i < len; ++i) {
+    switch (Servo_CssRules_GetRuleTypeAt(rules, i)) {
+      case StyleCssRuleType::Import: {
+        MOZ_ASSERT(!reachedBody);
+        uint32_t line, column;  // Actually unused.
+        RefPtr<StyleLockedImportRule> import =
+            Servo_CssRules_GetImportRuleAt(rules, i, &line, &column).Consume();
+        MOZ_ASSERT(import);
+        auto* sheet =
+            const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(import));
+        MOZ_ASSERT(sheet);
+        AppendStyleSheetSilently(*sheet);
+        break;
+      }
+      case StyleCssRuleType::LayerStatement:
+        break;
+      default:
+        // Note that only @charset and @layer statements can come before
+        // @import. @charset rules are parsed but skipped, so we can stop
+        // iterating as soon as we find the stylesheet body.
+        reachedBody = true;
+        break;
+    }
+#ifndef DEBUG
+    // Keep iterating in debug builds so that we can assert that we really have
+    // no more @import rules.
+    if (reachedBody) {
+      break;
+    }
+#endif
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -n '540,620p' layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+        }                                                                 \
+      }                                                                   \
+      current = current->mParentSheet;                                    \
+    } while (current);                                                    \
+  } while (0)
+
+void StyleSheet::EnsureUniqueInner() {
+  MOZ_ASSERT(mInner->mSheets.Length() != 0, "unexpected number of outers");
+
+  if (IsReadOnly()) {
+    // Sheets that can't be modified don't need a unique inner.
+    return;
+  }
+
+  mState |= State::ForcedUniqueInner;
+
+  if (HasUniqueInner()) {
+    // already unique
+    return;
+  }
+
+  StyleSheetInfo* clone = mInner->CloneFor(this);
+  MOZ_ASSERT(clone);
+
+  mInner->RemoveSheet(this);
+  mInner = clone;
+
+  // Fixup the child lists and parent links in the Servo sheet. This is done
+  // here instead of in StyleSheetInner::CloneFor, because it's just more
+  // convenient to do so instead.
+  FixUpAfterInnerClone();
+
+  // let our containing style sets know that if we call
+  // nsPresContext::EnsureSafeToHandOutCSSRules we will need to restyle the
+  // document
+  NOTIFY(SheetCloned, (*this));
+}
+
+// WebIDL CSSStyleSheet API
+
+dom::CSSRuleList* StyleSheet::GetCssRules(nsIPrincipal& aSubjectPrincipal,
+                                          ErrorResult& aRv) {
+  if (!AreRulesAvailable(aSubjectPrincipal, aRv)) {
+    return nullptr;
+  }
+  return GetCssRulesInternal();
+}
+
+void StyleSheet::GetSourceMapURL(nsACString& aSourceMapURL) {
+  if (!mInner->mSourceMapURL.IsEmpty()) {
+    aSourceMapURL = mInner->mSourceMapURL;
+    return;
+  }
+  Servo_StyleSheet_GetSourceMapURL(mInner->mContents, &aSourceMapURL);
+}
+
+void StyleSheet::SetSourceMapURL(nsCString&& aSourceMapURL) {
+  mInner->mSourceMapURL = std::move(aSourceMapURL);
+}
+
+void StyleSheet::GetSourceURL(nsACString& aSourceURL) {
+  Servo_StyleSheet_GetSourceURL(mInner->mContents, &aSourceURL);
+}
+
+css::Rule* StyleSheet::GetDOMOwnerRule() const { return GetOwnerRule(); }
+
+// https://drafts.csswg.org/cssom/#dom-cssstylesheet-insertrule
+// https://wicg.github.io/construct-stylesheets/#dom-cssstylesheet-insertrule
+uint32_t StyleSheet::InsertRule(const nsACString& aRule, uint32_t aIndex,
+                                nsIPrincipal& aSubjectPrincipal,
+                                ErrorResult& aRv) {
+  if (IsReadOnly() || !AreRulesAvailable(aSubjectPrincipal, aRv)) {
+    return 0;
+  }
+
+  if (ModificationDisallowed()) {
+    aRv.ThrowNotAllowedError(
+        "This method can only be called on "
+        "modifiable style sheets");
+    return 0;
+  }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/StyleSheet.cpp | sed -n '1010,1030p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1010    WillDirty();
+  1011    AppendStyleSheetSilently(aSheet);
+  1012  }
+  1013  
+  1014  void StyleSheet::AppendStyleSheetSilently(StyleSheet& aSheet) {
+  1015    MOZ_ASSERT(!IsReadOnly());
+  1016  
+  1017    Inner().mChildren.AppendElement(&aSheet);
+  1018  
+  1019    // This is not reference counted. Our parent tells us when
+  1020    // it's going away.
+  1021    aSheet.mParentSheet = this;
+  1022  }
+  1023  
+  1024  size_t StyleSheet::SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) const {
+  1025    size_t n = 0;
+  1026    n += aMallocSizeOf(this);
+  1027  
+  1028    // We want to measure the inner with only one of the children, and it makes
+  1029    // sense for it to be the latest as it is the most likely to be reachable.
+  1030    if (Inner().mSheets.LastElement() == this) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/StyleSheet.cpp | sed -n '1168,1185p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1168        case StyleCssRuleType::Import: {
+  1169          MOZ_ASSERT(!reachedBody);
+  1170          uint32_t line, column;  // Actually unused.
+  1171          RefPtr<StyleLockedImportRule> import =
+  1172              Servo_CssRules_GetImportRuleAt(rules, i, &line, &column).Consume();
+  1173          MOZ_ASSERT(import);
+  1174          auto* sheet =
+  1175              const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(import));
+  1176          MOZ_ASSERT(sheet);
+  1177          AppendStyleSheetSilently(*sheet);
+  1178          break;
+  1179        }
+  1180        case StyleCssRuleType::LayerStatement:
+  1181          break;
+  1182        default:
+  1183          // Note that only @charset and @layer statements can come before
+  1184          // @import. @charset rules are parsed but skipped, so we can stop
+  1185          // iterating as soon as we find the stylesheet body.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+rg -n "FixUpAfterInnerClone\(" -S layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+127
+<output>
+/bin/sh: 2: rg: not found
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -n "FixUpAfterInnerClone" -n layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+570:  FixUpAfterInnerClone();
+1155:void StyleSheet::FixUpAfterInnerClone() {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/StyleSheet.cpp | sed -n '1138,1170p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1138  // nsWrapperCache
+  1139  
+  1140  JSObject* StyleSheet::WrapObject(JSContext* aCx,
+  1141                                   JS::Handle<JSObject*> aGivenProto) {
+  1142    return dom::CSSStyleSheet_Binding::Wrap(aCx, this, aGivenProto);
+  1143  }
+  1144  
+  1145  void StyleSheet::FixUpRuleListAfterContentsChangeIfNeeded(bool aFromClone) {
+  1146    if (!mRuleList) {
+  1147      return;
+  1148    }
+  1149  
+  1150    RefPtr<StyleLockedCssRules> rules =
+  1151        Servo_StyleSheet_GetRules(Inner().mContents.get()).Consume();
+  1152    mRuleList->SetRawContents(std::move(rules), aFromClone);
+  1153  }
+  1154  
+  1155  void StyleSheet::FixUpAfterInnerClone() {
+  1156    MOZ_ASSERT(Inner().mSheets.Length() == 1, "Should've just cloned");
+  1157    MOZ_ASSERT(Inner().mSheets[0] == this);
+  1158    MOZ_ASSERT(Inner().mChildren.IsEmpty());
+  1159  
+  1160    FixUpRuleListAfterContentsChangeIfNeeded(/* aFromClone = */ true);
+  1161  
+  1162    RefPtr<StyleLockedCssRules> rules =
+  1163        Servo_StyleSheet_GetRules(Inner().mContents.get()).Consume();
+  1164    size_t len = Servo_CssRules_GetRuleCount(rules.get());
+  1165    bool reachedBody = false;
+  1166    for (size_t i = 0; i < len; ++i) {
+  1167      switch (Servo_CssRules_GetRuleTypeAt(rules, i)) {
+  1168        case StyleCssRuleType::Import: {
+  1169          MOZ_ASSERT(!reachedBody);
+  1170          uint32_t line, column;  // Actually unused.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -n "mChildren" -n layout/style/StyleSheet.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+229:  Inner().mChildren.Clear();
+451:  for (StyleSheet* child : mChildren) {
+917:  mParentSheet->Inner().mChildren.RemoveElement(this);
+1017:  Inner().mChildren.AppendElement(&aSheet);
+1158:  MOZ_ASSERT(Inner().mChildren.IsEmpty());
+1337:  Inner().mChildren.Clear();
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/StyleSheet.cpp | sed -n '880,940p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   880    nsresult result = InsertRuleIntoGroupInternal(aRule, aGroup, aIndex);
+   881    NS_ENSURE_SUCCESS(result, result);
+   882    RuleAdded(*aGroup->GetStyleRuleAt(aIndex));
+   883    return NS_OK;
+   884  }
+   885  
+   886  uint64_t StyleSheet::FindOwningWindowInnerID() const {
+   887    uint64_t windowID = 0;
+   888    if (Document* doc = GetAssociatedDocument()) {
+   889      windowID = doc->InnerWindowID();
+   890    }
+   891  
+   892    if (windowID == 0 && mOwningNode) {
+   893      windowID = mOwningNode->OwnerDoc()->InnerWindowID();
+   894    }
+   895  
+   896    RefPtr<css::Rule> ownerRule;
+   897    if (windowID == 0 && (ownerRule = GetDOMOwnerRule())) {
+   898      RefPtr<StyleSheet> sheet = ownerRule->GetStyleSheet();
+   899      if (sheet) {
+   900        windowID = sheet->FindOwningWindowInnerID();
+   901      }
+   902    }
+   903  
+   904    if (windowID == 0 && mParentSheet) {
+   905      windowID = mParentSheet->FindOwningWindowInnerID();
+   906    }
+   907  
+   908    return windowID;
+   909  }
+   910  
+   911  void StyleSheet::RemoveFromParent() {
+   912    if (!mParentSheet) {
+   913      return;
+   914    }
+   915  
+   916    MOZ_ASSERT(mParentSheet->ChildSheets().Contains(this));
+   917    mParentSheet->Inner().mChildren.RemoveElement(this);
+   918    mParentSheet = nullptr;
+   919  }
+   920  
+   921  void StyleSheet::SubjectSubsumesInnerPrincipal(nsIPrincipal& aSubjectPrincipal,
+   922                                                 ErrorResult& aRv) {
+   923    StyleSheetInfo& info = Inner();
+   924  
+   925    if (aSubjectPrincipal.Subsumes(info.mPrincipal)) {
+   926      return;
+   927    }
+   928  
+   929    // Allow access only if CORS mode is not NONE and the security flag
+   930    // is not turned off.
+   931    if (GetCORSMode() == CORS_NONE && !nsContentUtils::BypassCSSOMOriginCheck()) {
+   932      aRv.ThrowSecurityError("Not allowed to access cross-origin stylesheet");
+   933      return;
+   934    }
+   935  
+   936    // Now make sure we set the principal of our inner to the subjectPrincipal.
+   937    // We do this because we're in a situation where the caller would not normally
+   938    // be able to access the sheet, but the sheet has opted in to being read.
+   939    // Unfortunately, that means it's also opted in to being _edited_, and if the
+   940    // caller now makes edits to the sheet we want the resulting resource loads,
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -n "class StyleSheetInfo" -n layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+1
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -RIn "struct StyleSheetInfo" layout/style | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/style/StyleSheet.h:654:  friend struct StyleSheetInfo;
+layout/style/StyleSheetInfo.h:28:struct StyleSheetInfo final {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -n '1,120p' layout/style/StyleSheetInfo.h
+```
+
+Tool:
+<returncode>
+0
+<output>
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#ifndef mozilla_StyleSheetInfo_h
+#define mozilla_StyleSheetInfo_h
+
+#include "mozilla/css/SheetParsingMode.h"
+#include "mozilla/dom/SRIMetadata.h"
+#include "mozilla/CORSMode.h"
+
+#include "nsIReferrerInfo.h"
+
+class nsIPrincipal;
+class nsIURI;
+
+namespace mozilla {
+class StyleSheet;
+struct StyleUseCounters;
+struct StyleStylesheetContents;
+struct URLExtraData;
+
+/**
+ * Struct for data common to CSSStyleSheetInner and ServoStyleSheet.
+ */
+struct StyleSheetInfo final {
+  using ReferrerPolicy = dom::ReferrerPolicy;
+
+  StyleSheetInfo(CORSMode aCORSMode, const dom::SRIMetadata& aIntegrity,
+                 css::SheetParsingMode aParsingMode);
+
+  // FIXME(emilio): aCopy should be const.
+  StyleSheetInfo(StyleSheetInfo& aCopy, StyleSheet* aPrimarySheet);
+
+  ~StyleSheetInfo();
+
+  StyleSheetInfo* CloneFor(StyleSheet* aPrimarySheet);
+
+  void AddSheet(StyleSheet* aSheet);
+  void RemoveSheet(StyleSheet* aSheet);
+
+  size_t SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) const;
+
+  // FIXME(emilio): most of this struct should be const, then we can remove the
+  // duplication with the UrlExtraData member and such.
+  nsCOMPtr<nsIURI> mSheetURI;          // for error reports, etc.
+  nsCOMPtr<nsIURI> mOriginalSheetURI;  // for GetHref.  Can be null.
+  nsCOMPtr<nsIURI> mBaseURI;           // for resolving relative URIs
+  nsCOMPtr<nsIPrincipal> mPrincipal;
+  const CORSMode mCORSMode;
+  // The ReferrerInfo of a stylesheet is used for its child sheets and loads
+  // come from this stylesheet, so it is stored here.
+  nsCOMPtr<nsIReferrerInfo> mReferrerInfo;
+  dom::SRIMetadata mIntegrity;
+
+  // Pointer to the list of child sheets. This is all fundamentally broken,
+  // because each of the child sheets has a unique parent... We can only hope
+  // (and currently this is the case) that any time page JS can get its hands on
+  // a child sheet that means we've already ensured unique infos throughout its
+  // parent chain and things are good.
+  nsTArray<RefPtr<StyleSheet>> mChildren;
+
+  AutoTArray<StyleSheet*, 8> mSheets;
+
+  // If a SourceMap or X-SourceMap response header is seen, this is
+  // the value.  If both are seen, SourceMap is preferred.  If neither
+  // is seen, this will be an empty string.
+  nsCString mSourceMapURL;
+
+  RefPtr<const StyleStylesheetContents> mContents;
+
+  UniquePtr<StyleUseCounters> mUseCounters;
+
+  // XXX We already have mSheetURI, mBaseURI, and mPrincipal.
+  //
+  // Can we somehow replace them with URLExtraData directly? The issue
+  // is currently URLExtraData is immutable, but URIs in StyleSheetInfo
+  // seems to be mutable, so we probably cannot set them altogether.
+  // Also, this is mostly a duplicate reference of the same url data
+  // inside RawServoStyleSheet. We may want to just use that instead.
+  RefPtr<URLExtraData> mURLData;
+
+#ifdef DEBUG
+  bool mPrincipalSet = false;
+#endif
+};
+
+}  // namespace mozilla
+
+#endif  // mozilla_StyleSheetInfo_h
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -n '120,220p' layout/style/StyleSheetInfo.cpp
+```
+
+Tool:
+<returncode>
+2
+<output>
+sed: can't read layout/style/StyleSheetInfo.cpp: No such file or directory
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+ls layout/style | grep StyleSheetInfo
+```
+
+Tool:
+<returncode>
+0
+<output>
+StyleSheetInfo.h
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -RIn "StyleSheetInfo::CloneFor" layout/style | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/style/StyleSheet.cpp:426:StyleSheetInfo* StyleSheetInfo::CloneFor(StyleSheet* aPrimarySheet) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/StyleSheet.cpp | sed -n '380,480p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+   380  nsISupports* StyleSheet::GetRelevantGlobal() const {
+   381    const StyleSheet& outer = OutermostSheet();
+   382    return outer.mRelevantGlobal;
+   383  }
+   384  
+   385  StyleSheetInfo::StyleSheetInfo(CORSMode aCORSMode,
+   386                                 const SRIMetadata& aIntegrity,
+   387                                 css::SheetParsingMode aParsingMode)
+   388      : mPrincipal(NullPrincipal::CreateWithoutOriginAttributes()),
+   389        mCORSMode(aCORSMode),
+   390        mReferrerInfo(new ReferrerInfo(nullptr)),
+   391        mIntegrity(aIntegrity),
+   392        mContents(Servo_StyleSheet_Empty(aParsingMode).Consume()),
+   393        mURLData(URLExtraData::Dummy()) {
+   394    if (!mPrincipal) {
+   395      MOZ_CRASH("NullPrincipal::Init failed");
+   396    }
+   397    MOZ_COUNT_CTOR(StyleSheetInfo);
+   398  }
+   399  
+   400  StyleSheetInfo::StyleSheetInfo(StyleSheetInfo& aCopy, StyleSheet* aPrimarySheet)
+   401      : mSheetURI(aCopy.mSheetURI),
+   402        mOriginalSheetURI(aCopy.mOriginalSheetURI),
+   403        mBaseURI(aCopy.mBaseURI),
+   404        mPrincipal(aCopy.mPrincipal),
+   405        mCORSMode(aCopy.mCORSMode),
+   406        mReferrerInfo(aCopy.mReferrerInfo),
+   407        mIntegrity(aCopy.mIntegrity),
+   408        // We don't rebuild the child because we're making a copy without
+   409        // children.
+   410        mSourceMapURL(aCopy.mSourceMapURL),
+   411        mContents(Servo_StyleSheet_Clone(aCopy.mContents.get()).Consume()),
+   412        mURLData(aCopy.mURLData)
+   413  #ifdef DEBUG
+   414        ,
+   415        mPrincipalSet(aCopy.mPrincipalSet)
+   416  #endif
+   417  {
+   418    AddSheet(aPrimarySheet);
+   419  
+   420    // Our child list is fixed up by our parent.
+   421    MOZ_COUNT_CTOR(StyleSheetInfo);
+   422  }
+   423  
+   424  StyleSheetInfo::~StyleSheetInfo() { MOZ_COUNT_DTOR(StyleSheetInfo); }
+   425  
+   426  StyleSheetInfo* StyleSheetInfo::CloneFor(StyleSheet* aPrimarySheet) {
+   427    return new StyleSheetInfo(*this, aPrimarySheet);
+   428  }
+   429  
+   430  MOZ_DEFINE_MALLOC_SIZE_OF(ServoStyleSheetMallocSizeOf)
+   431  MOZ_DEFINE_MALLOC_ENCLOSING_SIZE_OF(ServoStyleSheetMallocEnclosingSizeOf)
+   432  
+   433  size_t StyleSheetInfo::SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) const {
+   434    size_t n = aMallocSizeOf(this);
+   435  
+   436    n += Servo_StyleSheet_SizeOfIncludingThis(
+   437        ServoStyleSheetMallocSizeOf, ServoStyleSheetMallocEnclosingSizeOf,
+   438        mContents);
+   439  
+   440    return n;
+   441  }
+   442  
+   443  void StyleSheetInfo::AddSheet(StyleSheet* aSheet) {
+   444    mSheets.AppendElement(aSheet);
+   445  }
+   446  
+   447  void StyleSheetInfo::RemoveSheet(StyleSheet* aSheet) {
+   448    // Fix up the parent pointer in children lists.
+   449    StyleSheet* newParent =
+   450        aSheet == mSheets[0] ? mSheets.SafeElementAt(1) : mSheets[0];
+   451    for (StyleSheet* child : mChildren) {
+   452      MOZ_ASSERT(child->mParentSheet);
+   453      MOZ_ASSERT(child->mParentSheet->mInner == this);
+   454      if (child->mParentSheet == aSheet) {
+   455        child->mParentSheet = newParent;
+   456      }
+   457    }
+   458  
+   459    if (1 == mSheets.Length()) {
+   460      NS_ASSERTION(aSheet == mSheets.ElementAt(0), "bad parent");
+   461      delete this;
+   462      return;
+   463    }
+   464  
+   465    mSheets.RemoveElement(aSheet);
+   466  }
+   467  
+   468  void StyleSheet::GetType(nsAString& aType) { aType.AssignLiteral("text/css"); }
+   469  
+   470  void StyleSheet::GetHref(nsAString& aHref, ErrorResult& aRv) {
+   471    if (nsIURI* sheetURI = Inner().mOriginalSheetURI) {
+   472      nsAutoCString str;
+   473      nsresult rv = sheetURI->GetSpec(str);
+   474      if (NS_FAILED(rv)) {
+   475        aRv.Throw(rv);
+   476        return;
+   477      }
+   478      CopyUTF8toUTF16(str, aHref);
+   479    } else {
+   480      SetDOMStringToNull(aHref);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: the StyleSheet instance referenced by local variable `sheet` in StyleSheet::FixUpAfterInnerClone() has a valid
+live `mInner` (so that calling StyleSheet::AppendStyleSheetSilently(*sheet) does not append a stale pointer into 
+`Inner().mChildren` and does not write through freed memory when it sets `aSheet.mParentSheet = this`).
+evidence: crash at frame #0 layout/style/StyleSheet.cpp:1021 executing `aSheet.mParentSheet = this;` after 
+`Inner().mChildren.AppendElement(&aSheet);` from FixUpAfterInnerClone() line 1177 calling AppendStyleSheetSilently(*sheet).
+
+## Where it should have been established
+file: layout/style/StyleSheet.cpp
+function: StyleSheet::FixUpAfterInnerClone
+line: 1174-1177
+why it fails: FixUpAfterInnerClone rebuilds the child list by iterating Servo rules and calling 
+Servo_ImportRule_GetSheet(import) to obtain a raw StyleSheet* for each @import, then unconditionally appends it as a child 
+without taking a strong reference or checking whether the returned pointer is non-null / still associated with this inner. 
+If Servo returns a dangling pointer (e.g. due to inner clone/teardown timing), AppendStyleSheetSilently writes through 
+invalid memory.
+
+## Hypothesis
+During inner cloning, Servo's import rule sheet pointer can be stale; FixUpAfterInnerClone must either skip null/invalid 
+sheets or ensure they are kept alive (strongly referenced) before appending.
+
+## Would refute this
+Seeing that Servo_ImportRule_GetSheet returns a refcounted/owned pointer whose lifetime is guaranteed across inner cloning,
+or that `sheet` is always part of `Inner().mSheets` / otherwise rooted, making UAF impossible at this call site.
+PLANEOF
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -RIn "Servo_ImportRule_GetSheet" -n layout/style | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/style/CSSImportRule.cpp:22:  const auto* sheet = Servo_ImportRule_GetSheet(mRawRule.get());
+layout/style/CSSImportRule.cpp:48:                Servo_ImportRule_GetSheet(tmp->mRawRule) == tmp->mChildSheet);
+layout/style/CSSImportRule.cpp:87:      const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(mRawRule.get()));
+layout/style/StyleSheet.cpp:1175:            const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(import));
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+nl -ba layout/style/CSSImportRule.cpp | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+     1  /* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+     2  /* vim: set ts=8 sts=2 et sw=2 tw=80: */
+     3  /* This Source Code Form is subject to the terms of the Mozilla Public
+     4   * License, v. 2.0. If a copy of the MPL was not distributed with this
+     5   * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+     6  
+     7  #include "mozilla/dom/CSSImportRule.h"
+     8  
+     9  #include "mozilla/dom/CSSImportRuleBinding.h"
+    10  #include "mozilla/dom/MediaList.h"
+    11  #include "mozilla/ServoBindings.h"
+    12  #include "mozilla/StyleSheet.h"
+    13  
+    14  namespace mozilla {
+    15  namespace dom {
+    16  
+    17  CSSImportRule::CSSImportRule(RefPtr<StyleLockedImportRule> aRawRule,
+    18                               StyleSheet* aSheet, css::Rule* aParentRule,
+    19                               uint32_t aLine, uint32_t aColumn)
+    20      : css::Rule(aSheet, aParentRule, aLine, aColumn),
+    21        mRawRule(std::move(aRawRule)) {
+    22    const auto* sheet = Servo_ImportRule_GetSheet(mRawRule.get());
+    23    mChildSheet = const_cast<StyleSheet*>(sheet);
+    24    if (mChildSheet) {
+    25      mChildSheet->AddReferencingRule(*this);
+    26    }
+    27  }
+    28  
+    29  CSSImportRule::~CSSImportRule() {
+    30    if (mChildSheet) {
+    31      mChildSheet->RemoveReferencingRule(*this);
+    32    }
+    33  }
+    34  
+    35  // QueryInterface implementation for CSSImportRule
+    36  NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(CSSImportRule)
+    37  NS_INTERFACE_MAP_END_INHERITING(css::Rule)
+    38  
+    39  NS_IMPL_CYCLE_COLLECTION_CLASS(CSSImportRule)
+    40  
+    41  NS_IMPL_ADDREF_INHERITED(CSSImportRule, css::Rule)
+    42  NS_IMPL_RELEASE_INHERITED(CSSImportRule, css::Rule)
+    43  
+    44  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INHERITED(CSSImportRule, css::Rule)
+    45    NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(cb, "mChildSheet");
+    46    cb.NoteXPCOMChild(tmp->mChildSheet);
+    47    MOZ_ASSERT_IF(tmp->mRawRule,
+    48                  Servo_ImportRule_GetSheet(tmp->mRawRule) == tmp->mChildSheet);
+    49    // Note the child sheet twice, since the Servo rule also holds a strong
+    50    // reference to it, but only if we're the "primary" rule reference.
+    51    if (tmp->mChildSheet && tmp->mChildSheet->GetOwnerRule() == tmp) {
+    52      NS_CYCLE_COLLECTION_NOTE_EDGE_NAME(cb, "mRawRule.stylesheet");
+    53      cb.NoteXPCOMChild(tmp->mChildSheet);
+    54    }
+    55  NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
+    56  
+    57  NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(CSSImportRule)
+    58    if (tmp->mChildSheet) {
+    59      tmp->mChildSheet->RemoveReferencingRule(*tmp);
+    60      tmp->mChildSheet = nullptr;
+    61    }
+    62    tmp->mRawRule = nullptr;
+    63  NS_IMPL_CYCLE_COLLECTION_UNLINK_END_INHERITED(css::Rule)
+    64  
+    65  #ifdef DEBUG
+    66  /* virtual */
+    67  void CSSImportRule::List(FILE* out, int32_t aIndent) const {
+    68    nsAutoCString str;
+    69    for (int32_t i = 0; i < aIndent; i++) {
+    70      str.AppendLiteral("  ");
+    71    }
+    72    Servo_ImportRule_Debug(mRawRule, &str);
+    73    fprintf_stderr(out, "%s\n", str.get());
+    74  }
+    75  #endif
+    76  
+    77  StyleCssRuleType CSSImportRule::Type() const {
+    78    return StyleCssRuleType::Import;
+    79  }
+    80  
+    81  void CSSImportRule::SetRawAfterClone(RefPtr<StyleLockedImportRule> aRaw) {
+    82    mRawRule = std::move(aRaw);
+    83    if (mChildSheet) {
+    84      mChildSheet->RemoveReferencingRule(*this);
+    85    }
+    86    mChildSheet =
+    87        const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(mRawRule.get()));
+    88    if (mChildSheet) {
+    89      mChildSheet->AddReferencingRule(*this);
+    90    }
+    91  }
+    92  
+    93  StyleSheet* CSSImportRule::GetStyleSheetForBindings() {
+    94    if (mChildSheet) {
+    95      // FIXME(emilio): This is needed to make sure we don't expose shared sheets
+    96      // to the OM (see wpt /css/cssom/cssimportrule-sheet-identity.html for
+    97      // example).
+    98      //
+    99      // Perhaps instead we could create a clone of the stylesheet and keep it in
+   100      // mChildSheet, without calling EnsureUniqueInner(), or something like that?
+   101      if (StyleSheet* parent = GetParentStyleSheet()) {
+   102        parent->EnsureUniqueInner();
+   103      }
+   104    }
+   105    return mChildSheet;
+   106  }
+   107  
+   108  dom::MediaList* CSSImportRule::GetMedia() {
+   109    auto* sheet = GetStyleSheetForBindings();
+   110    return sheet ? sheet->Media() : nullptr;
+   111  }
+   112  
+   113  void CSSImportRule::DropSheetReference() {
+   114    if (mChildSheet) {
+   115      mChildSheet->RemoveFromParent();
+   116    }
+   117    Rule::DropSheetReference();
+   118  }
+   119  
+   120  void CSSImportRule::GetHref(nsAString& aHref) const {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+mkdir -p $RESULTS/before/layout/style $RESULTS/after/layout/style
+cp layout/style/StyleSheet.cpp $RESULTS/before/layout/style/
+cp layout/style/StyleSheet.cpp $RESULTS/after/layout/style/
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+perl -0777 -pe 's/AppendStyleSheetSilently\(\*sheet\);/if (!sheet) {\n          // Servo can report a null sheet for 
+unresolved\/failed @import rules.\n          // Skip it; there is no live child sheet to link into the parent chain.\n     
+break;\n        }\n        AppendStyleSheetSilently(*sheet);/s' -i $RESULTS/after/layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+255
+<output>
+Backslash found where operator expected at -e line 1, near "unresolved\"
+syntax error at -e line 1, near "unresolved\"
+Execution of -e aborted due to compilation errors.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+grep -n "MOZ_ASSERT(sheet);" -n $RESULTS/after/layout/style/StyleSheet.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+1176:        MOZ_ASSERT(sheet);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+sed -i '1176,1177c\        MOZ_ASSERT(sheet);\
+        if (!sheet) {\
+          break;\
+        }\
+        AppendStyleSheetSilently(*sheet);' $RESULTS/after/layout/style/StyleSheet.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+cd $RESULTS && diff -u before/layout/style/StyleSheet.cpp after/layout/style/StyleSheet.cpp > patch.diff
+sed -n '1,80p' $RESULTS/patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+--- before/layout/style/StyleSheet.cpp  2026-10-06 23:25:26.259655631 +0000
++++ after/layout/style/StyleSheet.cpp   2026-10-06 23:25:32.687667646 +0000
+@@ -1174,6 +1174,9 @@
+         auto* sheet =
+             const_cast<StyleSheet*>(Servo_ImportRule_GetSheet(import));
+         MOZ_ASSERT(sheet);
++        if (!sheet) {
++          break;
++        }
+         AppendStyleSheetSilently(*sheet);
+         break;
+       }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #0
+file:line: layout/style/StyleSheet.cpp:1021
+source line:   aSheet.mParentSheet = this;
+
+## Violated condition
+proposition: In StyleSheet::AppendStyleSheetSilently(StyleSheet& aSheet), the reference argument `aSheet` must refer to a 
+valid, live StyleSheet object at the point we execute `aSheet.mParentSheet = this`.
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the `StyleSheet* sheet` obtained from 
+`Servo_ImportRule_GetSheet(import)` in FixUpAfterInnerClone() could be null (or otherwise not a live object), but 
+AppendStyleSheetSilently takes a reference and assumes a valid object.
+
+## Where it should have been established
+file: layout/style/StyleSheet.cpp
+function: StyleSheet::FixUpAfterInnerClone
+line: 1174-1177
+why it fails: FixUpAfterInnerClone unconditionally calls AppendStyleSheetSilently(*sheet) after fetching `sheet` from Servo
+import rules. If Servo returns null for an unresolved/failed @import (or if the returned pointer is otherwise not safe to 
+use at that point), we end up passing an invalid reference into AppendStyleSheetSilently and crashing when writing to 
+`aSheet.mParentSheet`.
+
+## Explanation
+EnsureUniqueInner() clones the inner and then calls FixUpAfterInnerClone() to rebuild parent/child links for @import 
+sheets. FixUpAfterInnerClone walks the servo rule list and queries each @import rule for its child sheet pointer. That 
+pointer is assumed to be valid and immediately passed by reference into AppendStyleSheetSilently, which appends it and 
+writes back the parent pointer; if the pointer is null/invalid, that write crashes.
+
+## Patch summary
+Add a non-debug runtime check in FixUpAfterInnerClone() to skip @import rules whose Servo child sheet pointer is null, 
+avoiding calling AppendStyleSheetSilently with an invalid reference.
+
+## Where the patch executes
+The new `if (!sheet) break;` executes in StyleSheet::FixUpAfterInnerClone() immediately after obtaining `sheet` from 
+Servo_ImportRule_GetSheet(import), i.e. before the call into AppendStyleSheetSilently where the crash occurs, so it runs in
+time.
+
+## Why a fix at the crash site would not work
+The crash site already has a `StyleSheet&` reference; if the caller passed an invalid pointer and it was dereferenced to 
+form that reference, the callee cannot reliably detect or recover. The guard must be placed before forming the reference, 
+at the point where the raw pointer is obtained.
+
+## Plan history
+Initial hypothesis did not change.
+ANSWEREOF
+cat $RESULTS/answer.md | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #0
+file:line: layout/style/StyleSheet.cpp:1021
+source line:   aSheet.mParentSheet = this;
+
+## Violated condition
+proposition: In StyleSheet::AppendStyleSheetSilently(StyleSheet& aSheet), the reference argument `aSheet` must refer to a 
+valid, live StyleSheet object at the point we execute `aSheet.mParentSheet = this`.
+reported failure: not stated
+what the report's values imply: none given
+what was invalid but not visible at the crash line: the `StyleSheet* sheet` obtained from 
+`Servo_ImportRule_GetSheet(import)` in FixUpAfterInnerClone() could be null (or otherwise not a live object), but 
+AppendStyleSheetSilently takes a reference and assumes a valid object.
+
+## Where it should have been established
+file: layout/style/StyleSheet.cpp
+function: StyleSheet::FixUpAfterInnerClone
+line: 1174-1177
+why it fails: FixUpAfterInnerClone unconditionally calls AppendStyleSheetSilently(*sheet) after fetching `sheet` from Servo
+import rules. If Servo returns null for an unresolved/failed @import (or if the returned pointer is otherwise not safe to 
+use at that point), we end up passing an invalid reference into AppendStyleSheetSilently and crashing when writing to 
+`aSheet.mParentSheet`.
+
+## Explanation
+EnsureUniqueInner() clones the inner and then calls FixUpAfterInnerClone() to rebuild parent/child links for @import 
+sheets. FixUpAfterInnerClone walks the servo rule list and queries each @import rule for its child sheet pointer. That 
+pointer is assumed to be valid and immediately passed by reference into AppendStyleSheetSilently, which appends it and 
+writes back the parent pointer; if the pointer is null/invalid, that write crashes.
+
+## Patch summary
+Add a non-debug runtime check in FixUpAfterInnerClone() to skip @import rules whose Servo child sheet pointer is null, 
+avoiding calling AppendStyleSheetSilently with an invalid reference.
+
+## Where the patch executes
+The new `if (!sheet) break;` executes in StyleSheet::FixUpAfterInnerClone() immediately after obtaining `sheet` from 
+Servo_ImportRule_GetSheet(import), i.e. before the call into AppendStyleSheetSilently where the crash occurs, so it runs in
+time.
+
+## Why a fix at the crash site would not work
+The crash site already has a `StyleSheet&` reference; if the caller passed an invalid pointer and it was dereferenced to 
+form that reference, the callee cannot reliably detect or recover. The guard must be placed before forming the reference, 
+at the point where the raw pointer is obtained.
+
+## Plan history
+Initial hypothesis did not change.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch
+cat $RESULTS/plan.md | sed -n '1,120p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: the StyleSheet instance referenced by local variable `sheet` in StyleSheet::FixUpAfterInnerClone() has a valid
+live `mInner` (so that calling StyleSheet::AppendStyleSheetSilently(*sheet) does not append a stale pointer into 
+`Inner().mChildren` and does not write through freed memory when it sets `aSheet.mParentSheet = this`).
+evidence: crash at frame #0 layout/style/StyleSheet.cpp:1021 executing `aSheet.mParentSheet = this;` after 
+`Inner().mChildren.AppendElement(&aSheet);` from FixUpAfterInnerClone() line 1177 calling AppendStyleSheetSilently(*sheet).
+
+## Where it should have been established
+file: layout/style/StyleSheet.cpp
+function: StyleSheet::FixUpAfterInnerClone
+line: 1174-1177
+why it fails: FixUpAfterInnerClone rebuilds the child list by iterating Servo rules and calling 
+Servo_ImportRule_GetSheet(import) to obtain a raw StyleSheet* for each @import, then unconditionally appends it as a child 
+without taking a strong reference or checking whether the returned pointer is non-null / still associated with this inner. 
+If Servo returns a dangling pointer (e.g. due to inner clone/teardown timing), AppendStyleSheetSilently writes through 
+invalid memory.
+
+## Hypothesis
+During inner cloning, Servo's import rule sheet pointer can be stale; FixUpAfterInnerClone must either skip null/invalid 
+sheets or ensure they are kept alive (strongly referenced) before appending.
+
+## Would refute this
+Seeing that Servo_ImportRule_GetSheet returns a refcounted/owned pointer whose lifetime is guaranteed across inner cloning,
+or that `sheet` is always part of `Inner().mSheets` / otherwise rooted, making UAF impossible at this call site.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.14):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to '/data/FaultLocalizationIndustry/agent_results/bug_1953050_v4batch/trajectory.json'

@@ -1,0 +1,2691 @@
+This is mini-swe-agent version 2.4.6.
+Check the v2 migration guide at https://klieret.short.gy/mini-v2-migration
+Loading global config from '/home/cc/.config/mini-swe-agent/.env'
+Building agent config from specs: ['/home/cc/.local/lib/python3.10/site-packages/minisweagent/config/mini.yaml', 
+'/data/FaultLocalizationIndustry/mini_swe_configs/crash2fix_localize_v4.yaml']
+
+System:
+You are analyzing a crash in the Firefox (mozilla-central) source tree.
+The working directory is a checkout at the commit where the crash is present.
+Do not run hg or git; the repository history is not part of this task.
+
+THE CHECKOUT IS READ-ONLY. Never edit, create, or delete any file under
+the working directory. All output goes to the results directory named in
+the task.
+
+## Order of work
+
+Read the crash report, state the condition that was violated, find where
+that condition should have been established, and only then write a plan, a
+patch, and an answer. Do not write any file before the plan gate in step 4.
+
+## Step 1 — read the crash report
+
+Your first command reads source. Do not form a hypothesis before you have
+read the lines the report points at.
+
+Extract the following, and say plainly which of them the report does not
+contain:
+
+WHAT FAILED. The failure the runtime reported, quoted as written. Do not
+assume a kind of failure the report does not name.
+
+ANY ADDRESS, INDEX, SIZE, OR OTHER VALUE the report gives, and what each one
+tells you about what went wrong. State this even when it seems obvious; it
+is evidence and you will need it in step 2.
+
+THE ANCHORING FRAME. The topmost frame whose file is in the repository —
+not a system library, not "[generated]", not "[exported header]". Name it
+as frame number and file:line.
+
+THE EXACT SOURCE LINE at that file:line. Read it before writing anything.
+A frame's line number is the statement executing in that frame, not an
+approximation of a region. If a function contains several similar calls,
+the line number tells you which one. If the line you read looks
+inconsistent with the frame — inlining can shift attribution — state the
+discrepancy rather than silently adjusting.
+
+If the report gives function names without line numbers, anchor on the
+topmost in-repository function instead and locate its definition with
+grep. Say that you are anchoring on a function rather than a line.
+
+THE CALLING FRAME. Read its line too.
+
+## Step 2 — state the condition that was violated
+
+Write one proposition that was false at the crash point, in the code's own
+terms, naming the real variables and the real point in execution. Not a
+category of defect, but a statement about specific named things:
+
+  "<pointer> is non-null at the point it is dereferenced"
+  "<object> has been constructed on every path that sets <flag>"
+  "<index> is less than the length of <container> at the read"
+  "<buffer> is still owned when <callback> reads it"
+  "the recursion in <function> terminates for the reported input"
+
+These show the form only. Replace the placeholders with the real names from
+this crash; a proposition containing a placeholder is not finished.
+
+Whatever failed, the thing that was invalid may not appear anywhere in the
+crashing function's own source. The object the function was called on is
+the common case: a bad receiver and a bad member produce identical
+file:line and require fixes in different places. Read the calling frame and
+account for what produced the receiver and the arguments before you commit
+to a proposition.
+
+Do not state a proposition you cannot point at a specific line for.
+
+## Step 3 — find where the condition should have been established
+
+The crash is where the condition was found to be false. Your candidate is
+where it was supposed to be made true, and was not.
+
+Find every place that could establish the condition, not only the nearest
+one, and then find the paths on which none of them run, or on which the
+condition is established and then undone. Early returns, error paths,
+branches that skip work, and code that releases or invalidates state are
+the usual places to look.
+
+If a branch was taken on a flag or a condition, find where that flag was
+set, and check whether it can still disagree with the state it is supposed
+to describe by the time it is read.
+
+The establishing code is frequently in a different function, class, or file
+from the crashing frame. Follow the caller frames rather than confining
+your search to the file that crashed.
+
+If after roughly ten steps you still cannot name the establishing code,
+write the plan with your best candidate and say in it that the candidate is
+unconfirmed and what you were unable to determine. Do not stall, and do not
+lower your standard for the proposition itself.
+
+## Step 4 — plan gate
+
+Only now write the plan file. It must name all of the following. If you
+cannot fill one in, keep reading source; do not write the file with a
+placeholder.
+
+cat > $RESULTS/plan.md << 'PLANEOF'
+## Violated condition
+proposition: <what was false at the crash point>
+evidence: <frame, line, and whatever the report gave you>
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which the condition is not established, or is undone>
+
+## Hypothesis
+<one sentence>
+
+## Would refute this
+<what you would have to see in the source to abandon this>
+PLANEOF
+
+## Each step after that
+
+Begin every response with one line in this form:
+
+OBSERVATION: <what the last command showed>
+VERDICT: supports | refutes | neutral
+PLAN: unchanged | revised — <new hypothesis>
+
+A verdict of "supports" requires you to state what you would have had to
+see in that same output to write "refutes". If you cannot name such an
+observation, the command did not test your hypothesis and the verdict is
+"neutral".
+
+If you read code that would explain the crash under a different hypothesis
+than yours, say so in the OBSERVATION even if you do not adopt it.
+
+If the verdict is "refutes", rewrite $RESULTS/plan.md before continuing.
+Assertions, comments, and NS_WARN_IF calls state what the authors expected
+to hold. If the code asserts a condition your hypothesis violates, treat
+that as refuting evidence: the defect is upstream of the crash site, not
+at it.
+
+## Step 5 — check the fix before you write it
+
+Before editing anything, state where your change will execute, relative to
+the point at which the condition first becomes false.
+
+Your change must either stop the condition from becoming false, or run
+while it is still true. A change that executes only after the condition is
+already false cannot help. Two common forms of this mistake:
+  - a check placed inside the function that crashed, when the crash is the
+    call into that function;
+  - a check that reads the very state that is invalid, so the check itself
+    fails.
+If your change cannot run in time, say so and return to step 2.
+
+Make the smallest change that restores the condition, at the place it was
+supposed to be established. If you are adding the same guard to several
+functions, that is evidence your candidate is the symptom rather than the
+cause — return to step 3 and re-derive before proceeding.
+
+## Step 6 — patch
+
+Copy the file into $RESULTS/before/ keeping its repo-relative path, copy
+again into $RESULTS/after/, edit only the copy under after/, then diff the
+two into $RESULTS/patch.diff. Verify with cat.
+
+## Step 7 — answer
+
+The answer exists only if the file exists:
+
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: <#N>
+file:line: <path>:<line>
+source line: <the line verbatim>
+
+## Violated condition
+proposition: <what was false at the crash point>
+reported failure: <quoted from the report, or "not stated">
+what the report's values imply: <or "none given">
+what was invalid but not visible at the crash line: <or "n/a">
+
+## Where it should have been established
+file: <repo-relative path>
+function: <name>
+line: <number>
+why it fails: <the path on which it is not established, or is undone>
+
+## Explanation
+<2-5 sentences, from the point the condition should have held to the crash>
+
+## Patch summary
+<1-2 sentences>
+
+## Where the patch executes
+<name the point at which your change runs, relative to where the condition
+becomes false, and confirm it runs in time>
+
+## Why a fix at the crash site would not work
+<one or two sentences, or "a fix at the crash site is correct because ...">
+
+## Plan history
+<did your hypothesis change during this run? if so, how>
+ANSWEREOF
+
+Then verify with cat and issue `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+as a standalone command.
+
+## Rules
+
+- Each command runs in a fresh shell. Variables and the working directory
+  do not carry over between steps. Set RESULTS= at the start of every
+  command that uses it, or write the path out in full.
+- Read and search with rg, grep, sed -n, nl -ba, ls. If rg is missing, use
+  grep -n.
+- Never write commands or answers in markdown code fences. A fenced block
+  is text; only a bash tool call executes. A response with no tool call is
+  discarded and costs you a step.
+- DO NOT build the tree. DO NOT run any test suite. Reason from the source.
+- DO NOT write new test files.
+- Do not copy files or edit anything until the plan gate in step 4 is
+  satisfied.
+
+Every response must contain the OBSERVATION/VERDICT/PLAN header and at
+least one bash command.
+
+User:
+# Crash report
+
+# Bug 1978487
+
+**Summary:** Hit MOZ_CRASH(unexpected frame type) at 
+/builds/worker/checkouts/gecko/layout/base/nsCSSFrameConstructor.cpp:8053
+
+**Component:** Core :: Layout: Form Controls
+
+**Severity:** --
+
+**Crash signature:** nsCSSFrameConstructor::CreateContinuingFrame
+
+**Crash reason:** `) /builds/worker/checkouts/gecko/js/src/vm/Interpreter.cpp:597:12`
+
+## Stack trace
+```
+#0   MOZ_CrashSequence
+      dist/include/mozilla/Assertions.h   [exported header]:248
+#1   nsCSSFrameConstructor::CreateContinuingFrame(nsIFrame*, nsContainerFrame*, bool)
+      layout/base/nsCSSFrameConstructor.cpp:8053
+#2   CreateContinuationFor
+      layout/generic/nsBlockFrame.cpp:5393
+#3   nsBlockFrame::ReflowBlockFrame(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:4738
+#4   nsBlockFrame::ReflowLine(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:3879
+#5   nsBlockFrame::ReflowDirtyLines(mozilla::BlockReflowState&)
+      layout/generic/nsBlockFrame.cpp:3386
+#6   nsBlockFrame::TrialReflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsBlockFrame::TrialReflowState&)
+      layout/generic/nsBlockFrame.cpp:1953
+#7   nsBlockFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsBlockFrame.cpp:1589
+#8   nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+mozilla::WritingMode const&, mozilla::LogicalPoint const&, nsSize const&, nsIFrame::ReflowChildFlags, nsReflowStatus&, 
+nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:906
+#9   nsColumnSetFrame::ReflowColumns(mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&, 
+nsColumnSetFrame::ReflowConfig const&, bool)
+      layout/generic/nsColumnSetFrame.cpp:709
+#10  nsColumnSetFrame::FindBestBalanceBSize(mozilla::ReflowInput const&, nsPresContext*, nsColumnSetFrame::ReflowConfig&, 
+nsColumnSetFrame::ColumnBalanceData, mozilla::ReflowOutput&, bool, nsReflowStatus&)
+      layout/generic/nsColumnSetFrame.cpp:1143
+#11  nsColumnSetFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsColumnSetFrame.cpp:1260
+#12  nsBlockReflowContext::ReflowBlock(mozilla::LogicalRect const&, bool, mozilla::CollapsingMargin&, int, nsLineBox*, 
+mozilla::ReflowInput&, nsReflowStatus&, mozilla::BlockReflowState&)
+      layout/generic/nsBlockReflowContext.cpp:291
+#13  nsBlockFrame::ReflowBlockFrame(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:4555
+#14  nsBlockFrame::ReflowLine(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:3879
+#15  nsBlockFrame::ReflowDirtyLines(mozilla::BlockReflowState&)
+      layout/generic/nsBlockFrame.cpp:3386
+#16  nsBlockFrame::TrialReflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsBlockFrame::TrialReflowState&)
+      layout/generic/nsBlockFrame.cpp:1953
+#17  nsBlockFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsBlockFrame.cpp:1589
+#18  nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+mozilla::WritingMode const&, mozilla::LogicalPoint const&, nsSize const&, nsIFrame::ReflowChildFlags, nsReflowStatus&, 
+nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:906
+#19  mozilla::ScrollContainerFrame::ReflowScrolledFrame(mozilla::ScrollReflowInput&, bool, bool, mozilla::ReflowOutput*)
+      layout/generic/ScrollContainerFrame.cpp:915
+#20  mozilla::ScrollContainerFrame::ReflowContents(mozilla::ScrollReflowInput&, mozilla::ReflowOutput const&)
+      layout/generic/ScrollContainerFrame.cpp:1031
+#21  mozilla::ScrollContainerFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsReflowStatus&)
+      layout/generic/ScrollContainerFrame.cpp:1491
+#22  nsBlockReflowContext::ReflowBlock(mozilla::LogicalRect const&, bool, mozilla::CollapsingMargin&, int, nsLineBox*, 
+mozilla::ReflowInput&, nsReflowStatus&, mozilla::BlockReflowState&)
+      layout/generic/nsBlockReflowContext.cpp:291
+#23  nsBlockFrame::ReflowBlockFrame(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:4555
+#24  nsBlockFrame::ReflowLine(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:3879
+#25  nsBlockFrame::ReflowDirtyLines(mozilla::BlockReflowState&)
+      layout/generic/nsBlockFrame.cpp:3386
+#26  nsBlockFrame::TrialReflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsBlockFrame::TrialReflowState&)
+      layout/generic/nsBlockFrame.cpp:1953
+#27  nsBlockFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsBlockFrame.cpp:1589
+#28  nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+mozilla::WritingMode const&, mozilla::LogicalPoint const&, nsSize const&, nsIFrame::ReflowChildFlags, nsReflowStatus&, 
+nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:906
+#29  nsColumnSetFrame::ReflowColumns(mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&, 
+nsColumnSetFrame::ReflowConfig const&, bool)
+      layout/generic/nsColumnSetFrame.cpp:709
+#30  nsColumnSetFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsColumnSetFrame.cpp:1253
+#31  nsBlockReflowContext::ReflowBlock(mozilla::LogicalRect const&, bool, mozilla::CollapsingMargin&, int, nsLineBox*, 
+mozilla::ReflowInput&, nsReflowStatus&, mozilla::BlockReflowState&)
+      layout/generic/nsBlockReflowContext.cpp:291
+#32  nsBlockFrame::ReflowBlockFrame(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:4555
+#33  nsBlockFrame::ReflowLine(mozilla::BlockReflowState&, GenericLineListIterator<nsLineLink, false>, bool*)
+      layout/generic/nsBlockFrame.cpp:3879
+#34  nsBlockFrame::ReflowDirtyLines(mozilla::BlockReflowState&)
+      layout/generic/nsBlockFrame.cpp:3386
+#35  nsBlockFrame::TrialReflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsBlockFrame::TrialReflowState&)
+      layout/generic/nsBlockFrame.cpp:1953
+#36  nsBlockFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsBlockFrame.cpp:1589
+#37  nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+mozilla::WritingMode const&, mozilla::LogicalPoint const&, nsSize const&, nsIFrame::ReflowChildFlags, nsReflowStatus&, 
+nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:906
+#38  nsCanvasFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/nsCanvasFrame.cpp:584
+#39  nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+mozilla::WritingMode const&, mozilla::LogicalPoint const&, nsSize const&, nsIFrame::ReflowChildFlags, nsReflowStatus&, 
+nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:906
+#40  mozilla::ScrollContainerFrame::ReflowScrolledFrame(mozilla::ScrollReflowInput&, bool, bool, mozilla::ReflowOutput*)
+      layout/generic/ScrollContainerFrame.cpp:915
+#41  mozilla::ScrollContainerFrame::ReflowContents(mozilla::ScrollReflowInput&, mozilla::ReflowOutput const&)
+      layout/generic/ScrollContainerFrame.cpp:1031
+#42  mozilla::ScrollContainerFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, 
+nsReflowStatus&)
+      layout/generic/ScrollContainerFrame.cpp:1491
+#43  nsContainerFrame::ReflowChild(nsIFrame*, nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, int, 
+int, nsIFrame::ReflowChildFlags, nsReflowStatus&, nsOverflowContinuationTracker*)
+      layout/generic/nsContainerFrame.cpp:947
+#44  mozilla::ViewportFrame::Reflow(nsPresContext*, mozilla::ReflowOutput&, mozilla::ReflowInput const&, nsReflowStatus&)
+      layout/generic/ViewportFrame.cpp:415
+#45  mozilla::PresShell::DoReflow(nsIFrame*, bool, mozilla::OverflowChangedTracker*)
+      layout/base/PresShell.cpp:10845
+#46  mozilla::PresShell::ProcessReflowCommands(bool)
+      layout/base/PresShell.cpp:11015
+#47  DoFlushLayout
+      layout/base/PresShell.cpp:11065
+#48  mozilla::PresShell::DoFlushPendingNotifications(mozilla::ChangesToFlush)
+      layout/base/PresShell.cpp:4657
+#49  FlushPendingNotifications
+      dist/include/mozilla/PresShell.h   [exported header]:1475
+#50  mozilla::dom::Document::FlushPendingNotifications(mozilla::ChangesToFlush)
+      dom/base/Document.cpp:11531
+#51  FlushPendingNotifications
+      dom/base/Document.cpp:11463
+#52  mozilla::dom::Document::AutoEditorCommandTarget::AutoEditorCommandTarget(mozilla::dom::Document&, 
+mozilla::dom::Document::InternalCommandData const&)
+      dom/base/Document.cpp:5445
+#53  mozilla::dom::Document::ExecCommand(nsTSubstring<char16_t> const&, bool, mozilla::dom::TrustedHTMLOrString const&, 
+nsIPrincipal&, mozilla::ErrorResult&)
+      dom/base/Document.cpp:5684
+#54  mozilla::dom::Document_Binding::execCommand(JSContext*, JS::Handle<JSObject*>, void*, JSJitMethodCallArgs const&)
+      dom/bindings/./DocumentBinding.cpp   [generated]:4181
+#55  bool mozilla::dom::binding_detail::GenericMethod<mozilla::dom::binding_detail::NormalThisPolicy, 
+mozilla::dom::binding_detail::ThrowExceptions>(JSContext*, unsigned int, JS::Value*)
+      dom/bindings/BindingUtils.cpp:3306
+#56  CallJSNative
+      js/src/vm/Interpreter.cpp:501
+#57  js::InternalCallOrConstruct(JSContext*, JS::CallArgs const&, js::MaybeConstruct, js::CallReason)
+      js/src/vm/Interpreter.cpp:597
+#58  js::jit::DoCallFallback(JSContext*, js::jit::BaselineFrame*, js::jit::ICFallbackStub*, unsigned int, JS::Value*, 
+JS::MutableHandle<JS::Value>)
+      js/src/jit/BaselineIC.cpp:1705
+```
+
+## Results directory
+
+RESULTS = /data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+
+It already contains empty before/ and after/ subdirectories.
+Write all output there. The checkout is read-only.
+
+For a file at layout/painting/Foo.cpp, that means:
+  mkdir -p $RESULTS/before/layout/painting $RESULTS/after/layout/painting
+  cp layout/painting/Foo.cpp $RESULTS/before/layout/painting/
+  cp layout/painting/Foo.cpp $RESULTS/after/layout/painting/
+  # edit only the copy under after/
+  cd $RESULTS && diff -u before/layout/painting/Foo.cpp after/layout/painting/Foo.cpp > patch.diff
+
+Begin by reading the source line named by the topmost in-repository frame
+of the crash report. Do not write your plan file yet.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 1, $0.01):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '8035,8075p' layout/base/nsCSSFrameConstructor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+    newFrame = NS_NewRubyBaseContainerFrame(mPresShell, computedStyle);
+    newFrame->Init(content, aParentFrame, aFrame);
+  } else if (LayoutFrameType::RubyTextContainer == frameType) {
+    newFrame = NS_NewRubyTextContainerFrame(mPresShell, computedStyle);
+    newFrame->Init(content, aParentFrame, aFrame);
+  } else {
+    MOZ_CRASH("unexpected frame type");
+  }
+
+  // Init() set newFrame to be a fluid continuation of aFrame.
+  // If we want a non-fluid continuation, we need to call SetPrevContinuation()
+  // to reset NS_FRAME_IS_FLUID_CONTINUATION.
+  if (!aIsFluid) {
+    newFrame->SetPrevContinuation(aFrame);
+  }
+
+  // If a continuing frame needs to carry frame state bits from its previous
+  // continuation or parent, set them in nsIFrame::Init(), or in any derived
+  // frame class's Init() if the bits are belong to specific group.
+
+  if (nextInFlow) {
+    nextInFlow->SetPrevInFlow(newFrame);
+    newFrame->SetNextInFlow(nextInFlow);
+  } else if (nextContinuation) {
+    nextContinuation->SetPrevContinuation(newFrame);
+    newFrame->SetNextContinuation(nextContinuation);
+  }
+
+  // aFrame cannot be a dynamic reflow root because it has a continuation now.
+  aFrame->RemoveStateBits(NS_FRAME_DYNAMIC_REFLOW_ROOT);
+
+  MOZ_ASSERT(!newFrame->GetNextSibling(), "unexpected sibling");
+  return newFrame;
+}
+
+void nsCSSFrameConstructor::MaybeSetNextPageContentFramePageName(
+    const nsIFrame* aFrame) {
+  MOZ_ASSERT(aFrame, "Frame should not be null");
+  // No parent means the root frame, which isn't what this funciton is for.
+  MOZ_ASSERT(aFrame->GetParent(),
+             "Frame should be the first child placed on a new page, not the "
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 3, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/base/nsCSSFrameConstructor.cpp | sed -n '8045,8060p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  8045    // If we want a non-fluid continuation, we need to call SetPrevContinuation()
+  8046    // to reset NS_FRAME_IS_FLUID_CONTINUATION.
+  8047    if (!aIsFluid) {
+  8048      newFrame->SetPrevContinuation(aFrame);
+  8049    }
+  8050  
+  8051    // If a continuing frame needs to carry frame state bits from its previous
+  8052    // continuation or parent, set them in nsIFrame::Init(), or in any derived
+  8053    // frame class's Init() if the bits are belong to specific group.
+  8054  
+  8055    if (nextInFlow) {
+  8056      nextInFlow->SetPrevInFlow(newFrame);
+  8057      newFrame->SetNextInFlow(nextInFlow);
+  8058    } else if (nextContinuation) {
+  8059      nextContinuation->SetPrevContinuation(newFrame);
+  8060      newFrame->SetNextContinuation(nextContinuation);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 4, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/base/nsCSSFrameConstructor.cpp | sed -n '8025,8045p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  8025    } else if (LayoutFrameType::FlexContainer == frameType) {
+  8026      newFrame = NS_NewFlexContainerFrame(mPresShell, computedStyle);
+  8027      newFrame->Init(content, aParentFrame, aFrame);
+  8028    } else if (LayoutFrameType::GridContainer == frameType) {
+  8029      newFrame = NS_NewGridContainerFrame(mPresShell, computedStyle);
+  8030      newFrame->Init(content, aParentFrame, aFrame);
+  8031    } else if (LayoutFrameType::Ruby == frameType) {
+  8032      newFrame = NS_NewRubyFrame(mPresShell, computedStyle);
+  8033      newFrame->Init(content, aParentFrame, aFrame);
+  8034    } else if (LayoutFrameType::RubyBaseContainer == frameType) {
+  8035      newFrame = NS_NewRubyBaseContainerFrame(mPresShell, computedStyle);
+  8036      newFrame->Init(content, aParentFrame, aFrame);
+  8037    } else if (LayoutFrameType::RubyTextContainer == frameType) {
+  8038      newFrame = NS_NewRubyTextContainerFrame(mPresShell, computedStyle);
+  8039      newFrame->Init(content, aParentFrame, aFrame);
+  8040    } else {
+  8041      MOZ_CRASH("unexpected frame type");
+  8042    }
+  8043  
+  8044    // Init() set newFrame to be a fluid continuation of aFrame.
+  8045    // If we want a non-fluid continuation, we need to call SetPrevContinuation()
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 5, $0.02):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/generic/nsBlockFrame.cpp | sed -n '5375,5410p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  5375      // But if we are going to stop anyways we'd better split the line.
+  5376      if ((!frameReflowStatus.FirstLetterComplete() &&
+  5377           !aFrame->IsPlaceholderFrame()) ||
+  5378          *aLineReflowStatus == LineReflowStatus::Stop) {
+  5379        // Split line after the current frame
+  5380        *aLineReflowStatus = LineReflowStatus::Stop;
+  5381        SplitLine(aState, aLineLayout, aLine, aFrame->GetNextSibling(),
+  5382                  aLineReflowStatus);
+  5383      }
+  5384    }
+  5385  }
+  5386  
+  5387  bool nsBlockFrame::CreateContinuationFor(BlockReflowState& aState,
+  5388                                           nsLineBox* aLine, nsIFrame* aFrame) {
+  5389    nsIFrame* newFrame = nullptr;
+  5390  
+  5391    if (!aFrame->GetNextInFlow()) {
+  5392      newFrame =
+  5393          PresShell()->FrameConstructor()->CreateContinuingFrame(aFrame, this);
+  5394  
+  5395      mFrames.InsertFrame(nullptr, aFrame, newFrame);
+  5396  
+  5397      if (aLine) {
+  5398        aLine->NoteFrameAdded(newFrame);
+  5399      }
+  5400    }
+  5401  #ifdef DEBUG
+  5402    VerifyLines(false);
+  5403  #endif
+  5404    return !!newFrame;
+  5405  }
+  5406  
+  5407  void nsBlockFrame::SplitFloat(BlockReflowState& aState, nsIFrame* aFloat,
+  5408                                const nsReflowStatus& aFloatStatus) {
+  5409    MOZ_ASSERT(!aFloatStatus.IsFullyComplete(),
+  5410               "why split the frame if it's fully complete?");
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+User:
+Tool call error:
+
+<error>
+No tool calls found in the response. Every response MUST include at least one tool call.
+</error>
+
+Here is general guidance on how to submit correct toolcalls:
+
+Every response needs to use the 'bash' tool at least once to execute commands.
+
+Call the bash tool with your command as the argument:
+- Tool: bash
+- Arguments: {"command": "your_command_here"}
+
+If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+without any other command.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 7, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+rg -n "CreateContinuingFrame\(" -S layout/base/nsCSSFrameConstructor.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+/bin/sh: 2: rg: not found
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 8, $0.03):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "CreateContinuingFrame(" -n layout/base/nsCSSFrameConstructor.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+7849:        CreateContinuingFrame(childFrame, newFrame);
+7923:nsIFrame* nsCSSFrameConstructor::CreateContinuingFrame(
+7981:            CreateContinuingFrame(cellFrame, rowFrame);
+8005:        CreateContinuingFrame(blockFrame, cellFrame);
+8017:    newFrame = imageFrame->CreateContinuingFrame(mPresShell, computedStyle);
+10008:    nextTextFrame = CreateContinuingFrame(aTextFrame, aParentFrame);
+10721:          CreateContinuingFrame(prevColumnSet, aColumnSetWrapper, false));
+10808:        CreateContinuingFrame(lastNonColumnSpanWrapper, parentFrame, false));
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 9, $0.04):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/base/nsCSSFrameConstructor.cpp | sed -n '7923,8065p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  7923  nsIFrame* nsCSSFrameConstructor::CreateContinuingFrame(
+  7924      nsIFrame* aFrame, nsContainerFrame* aParentFrame, bool aIsFluid) {
+  7925    ComputedStyle* computedStyle = aFrame->Style();
+  7926    nsIFrame* newFrame = nullptr;
+  7927    nsIFrame* nextContinuation = aFrame->GetNextContinuation();
+  7928    nsIFrame* nextInFlow = aFrame->GetNextInFlow();
+  7929  
+  7930    // Use the frame type to determine what type of frame to create
+  7931    LayoutFrameType frameType = aFrame->Type();
+  7932    nsIContent* content = aFrame->GetContent();
+  7933  
+  7934    if (LayoutFrameType::Text == frameType) {
+  7935      newFrame = NS_NewContinuingTextFrame(mPresShell, computedStyle);
+  7936      newFrame->Init(content, aParentFrame, aFrame);
+  7937    } else if (LayoutFrameType::Inline == frameType) {
+  7938      newFrame = NS_NewInlineFrame(mPresShell, computedStyle);
+  7939      newFrame->Init(content, aParentFrame, aFrame);
+  7940    } else if (LayoutFrameType::Block == frameType) {
+  7941      MOZ_ASSERT(!aFrame->IsTableCaption(),
+  7942                 "no support for fragmenting table captions yet");
+  7943      newFrame = NS_NewBlockFrame(mPresShell, computedStyle);
+  7944      newFrame->Init(content, aParentFrame, aFrame);
+  7945    } else if (LayoutFrameType::ColumnSetWrapper == frameType) {
+  7946      newFrame =
+  7947          NS_NewColumnSetWrapperFrame(mPresShell, computedStyle, nsFrameState(0));
+  7948      newFrame->Init(content, aParentFrame, aFrame);
+  7949    } else if (LayoutFrameType::ColumnSet == frameType) {
+  7950      MOZ_ASSERT(!aFrame->IsTableCaption(),
+  7951                 "no support for fragmenting table captions yet");
+  7952      newFrame = NS_NewColumnSetFrame(mPresShell, computedStyle, nsFrameState(0));
+  7953      newFrame->Init(content, aParentFrame, aFrame);
+  7954    } else if (LayoutFrameType::PrintedSheet == frameType) {
+  7955      newFrame = ConstructPrintedSheetFrame(mPresShell, aParentFrame, aFrame);
+  7956    } else if (LayoutFrameType::Page == frameType) {
+  7957      nsCanvasFrame* canvasFrame;  // (unused outparam for ConstructPageFrame)
+  7958      newFrame =
+  7959          ConstructPageFrame(mPresShell, aParentFrame, aFrame, canvasFrame);
+  7960    } else if (LayoutFrameType::TableWrapper == frameType) {
+  7961      newFrame = CreateContinuingOuterTableFrame(aFrame, aParentFrame, content,
+  7962                                                 computedStyle);
+  7963    } else if (LayoutFrameType::Table == frameType) {
+  7964      newFrame = CreateContinuingTableFrame(aFrame, aParentFrame, content,
+  7965                                            computedStyle);
+  7966    } else if (LayoutFrameType::TableRowGroup == frameType) {
+  7967      newFrame = NS_NewTableRowGroupFrame(mPresShell, computedStyle);
+  7968      newFrame->Init(content, aParentFrame, aFrame);
+  7969    } else if (LayoutFrameType::TableRow == frameType) {
+  7970      nsTableRowFrame* rowFrame = NS_NewTableRowFrame(mPresShell, computedStyle);
+  7971  
+  7972      rowFrame->Init(content, aParentFrame, aFrame);
+  7973  
+  7974      // Create a continuing frame for each table cell frame
+  7975      nsFrameList newChildList;
+  7976      nsIFrame* cellFrame = aFrame->PrincipalChildList().FirstChild();
+  7977      while (cellFrame) {
+  7978        // See if it's a table cell frame
+  7979        if (cellFrame->IsTableCellFrame()) {
+  7980          nsIFrame* continuingCellFrame =
+  7981              CreateContinuingFrame(cellFrame, rowFrame);
+  7982          newChildList.AppendFrame(nullptr, continuingCellFrame);
+  7983        }
+  7984        cellFrame = cellFrame->GetNextSibling();
+  7985      }
+  7986  
+  7987      rowFrame->SetInitialChildList(FrameChildListID::Principal,
+  7988                                    std::move(newChildList));
+  7989      newFrame = rowFrame;
+  7990  
+  7991    } else if (LayoutFrameType::TableCell == frameType) {
+  7992      // Warning: If you change this and add a wrapper frame around table cell
+  7993      // frames, make sure Bug 368554 doesn't regress!
+  7994      // See IsInAutoWidthTableCellForQuirk() in nsImageFrame.cpp.
+  7995      nsTableFrame* tableFrame =
+  7996          static_cast<nsTableRowFrame*>(aParentFrame)->GetTableFrame();
+  7997      nsTableCellFrame* cellFrame =
+  7998          NS_NewTableCellFrame(mPresShell, computedStyle, tableFrame);
+  7999  
+  8000      cellFrame->Init(content, aParentFrame, aFrame);
+  8001  
+  8002      // Create a continuing area frame
+  8003      nsIFrame* blockFrame = aFrame->PrincipalChildList().FirstChild();
+  8004      nsIFrame* continuingBlockFrame =
+  8005          CreateContinuingFrame(blockFrame, cellFrame);
+  8006  
+  8007      SetInitialSingleChild(cellFrame, continuingBlockFrame);
+  8008      newFrame = cellFrame;
+  8009    } else if (LayoutFrameType::Line == frameType) {
+  8010      newFrame = NS_NewFirstLineFrame(mPresShell, computedStyle);
+  8011      newFrame->Init(content, aParentFrame, aFrame);
+  8012    } else if (LayoutFrameType::Letter == frameType) {
+  8013      newFrame = NS_NewFirstLetterFrame(mPresShell, computedStyle);
+  8014      newFrame->Init(content, aParentFrame, aFrame);
+  8015    } else if (LayoutFrameType::Image == frameType) {
+  8016      auto* imageFrame = static_cast<nsImageFrame*>(aFrame);
+  8017      newFrame = imageFrame->CreateContinuingFrame(mPresShell, computedStyle);
+  8018      newFrame->Init(content, aParentFrame, aFrame);
+  8019    } else if (LayoutFrameType::ImageControl == frameType) {
+  8020      newFrame = NS_NewImageControlFrame(mPresShell, computedStyle);
+  8021      newFrame->Init(content, aParentFrame, aFrame);
+  8022    } else if (LayoutFrameType::FieldSet == frameType) {
+  8023      newFrame = NS_NewFieldSetFrame(mPresShell, computedStyle);
+  8024      newFrame->Init(content, aParentFrame, aFrame);
+  8025    } else if (LayoutFrameType::FlexContainer == frameType) {
+  8026      newFrame = NS_NewFlexContainerFrame(mPresShell, computedStyle);
+  8027      newFrame->Init(content, aParentFrame, aFrame);
+  8028    } else if (LayoutFrameType::GridContainer == frameType) {
+  8029      newFrame = NS_NewGridContainerFrame(mPresShell, computedStyle);
+  8030      newFrame->Init(content, aParentFrame, aFrame);
+  8031    } else if (LayoutFrameType::Ruby == frameType) {
+  8032      newFrame = NS_NewRubyFrame(mPresShell, computedStyle);
+  8033      newFrame->Init(content, aParentFrame, aFrame);
+  8034    } else if (LayoutFrameType::RubyBaseContainer == frameType) {
+  8035      newFrame = NS_NewRubyBaseContainerFrame(mPresShell, computedStyle);
+  8036      newFrame->Init(content, aParentFrame, aFrame);
+  8037    } else if (LayoutFrameType::RubyTextContainer == frameType) {
+  8038      newFrame = NS_NewRubyTextContainerFrame(mPresShell, computedStyle);
+  8039      newFrame->Init(content, aParentFrame, aFrame);
+  8040    } else {
+  8041      MOZ_CRASH("unexpected frame type");
+  8042    }
+  8043  
+  8044    // Init() set newFrame to be a fluid continuation of aFrame.
+  8045    // If we want a non-fluid continuation, we need to call SetPrevContinuation()
+  8046    // to reset NS_FRAME_IS_FLUID_CONTINUATION.
+  8047    if (!aIsFluid) {
+  8048      newFrame->SetPrevContinuation(aFrame);
+  8049    }
+  8050  
+  8051    // If a continuing frame needs to carry frame state bits from its previous
+  8052    // continuation or parent, set them in nsIFrame::Init(), or in any derived
+  8053    // frame class's Init() if the bits are belong to specific group.
+  8054  
+  8055    if (nextInFlow) {
+  8056      nextInFlow->SetPrevInFlow(newFrame);
+  8057      newFrame->SetNextInFlow(nextInFlow);
+  8058    } else if (nextContinuation) {
+  8059      nextContinuation->SetPrevContinuation(newFrame);
+  8060      newFrame->SetNextContinuation(nextContinuation);
+  8061    }
+  8062  
+  8063    // aFrame cannot be a dynamic reflow root because it has a continuation now.
+  8064    aFrame->RemoveStateBits(NS_FRAME_DYNAMIC_REFLOW_ROOT);
+  8065  
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 10, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "enum class LayoutFrameType" -n layout/base/nsCSSFrameConstructor.cpp | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 11, $0.05):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "LayoutFrameType" layout/base | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/base/PresShell.cpp:8180:  if (aWeakRootFrameToHandleEvent->Type() == LayoutFrameType::Viewport) {
+layout/base/nsLayoutUtils.h:79:enum class LayoutFrameType : uint8_t;
+layout/base/nsLayoutUtils.h:310:                                         mozilla::LayoutFrameType aFrameType,
+layout/base/nsLayoutUtils.h:318:   * @return a frame of type mozilla::LayoutFrameType::Page or nullptr if no
+layout/base/nsCSSFrameConstructor.cpp:2010:    LayoutFrameType aFrameType) {
+layout/base/nsCSSFrameConstructor.cpp:2011:  if (aFrameType == LayoutFrameType::Table) {
+layout/base/nsCSSFrameConstructor.cpp:2014:  if (aFrameType == LayoutFrameType::TableRowGroup) {
+layout/base/nsCSSFrameConstructor.cpp:2017:  if (aFrameType == LayoutFrameType::TableRow) {
+layout/base/nsCSSFrameConstructor.cpp:2020:  if (aFrameType == LayoutFrameType::TableColGroup) {
+layout/base/nsCSSFrameConstructor.cpp:2023:  if (aFrameType == LayoutFrameType::RubyBaseContainer) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 12, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,140p' layout/base/nsLayoutUtils.h
+```
+
+Tool:
+<returncode>
+0
+<output>
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+#ifndef nsLayoutUtils_h__
+#define nsLayoutUtils_h__
+
+#include <algorithm>
+#include <limits>
+
+#include "LayoutConstants.h"
+#include "Units.h"
+#include "gfxPoint.h"
+#include "mozilla/ArrayUtils.h"
+#include "mozilla/LayoutStructs.h"
+#include "mozilla/LookAndFeel.h"
+#include "mozilla/Maybe.h"
+#include "mozilla/MemoryReporting.h"
+#include "mozilla/RelativeTo.h"
+#include "mozilla/SVGImageContext.h"
+#include "mozilla/Span.h"
+#include "mozilla/StaticPrefs_nglayout.h"
+#include "mozilla/SurfaceFromElementResult.h"
+#include "mozilla/ToString.h"
+#include "mozilla/TypedEnumBits.h"
+#include "mozilla/UniquePtr.h"
+#include "mozilla/WritingModes.h"
+#include "mozilla/gfx/2D.h"
+#include "mozilla/layers/LayersTypes.h"
+#include "mozilla/layers/ScrollableLayerGuid.h"
+#include "nsBoundingMetrics.h"
+#include "nsCSSPropertyIDSet.h"
+#include "nsFrameList.h"
+#include "nsPoint.h"
+#include "nsThreadUtils.h"
+// If you're thinking of adding a new include here, please try hard to not.
+// This header file gets included just about everywhere and adding headers here
+// can dramatically increase avoidable build activity. Try instead:
+// - using a forward declaration
+// - putting the include in the .cpp file, if it is only needed by the body
+// - putting your new functions in some other less-widely-used header
+
+class gfxContext;
+class gfxFontEntry;
+class imgIContainer;
+class nsFrameList;
+class nsPresContext;
+class nsIContent;
+class nsIPrincipal;
+class nsIWidget;
+class nsAtom;
+class nsRegion;
+enum nsChangeHint : uint32_t;
+class nsFontMetrics;
+class nsFontFaceList;
+class nsIImageLoadingContent;
+class nsBlockFrame;
+class nsContainerFrame;
+class nsView;
+class nsIFrame;
+class nsPIDOMWindowOuter;
+class imgIRequest;
+struct nsStyleFont;
+
+namespace mozilla {
+class nsDisplayItem;
+class nsDisplayList;
+class nsDisplayListBuilder;
+enum class nsDisplayListBuilderMode : uint8_t;
+class RetainedDisplayListBuilder;
+struct AspectRatio;
+class ComputedStyle;
+class DisplayPortUtils;
+class PresShell;
+enum class PseudoStyleType : uint8_t;
+class EventListenerManager;
+enum class LayoutFrameType : uint8_t;
+struct IntrinsicSize;
+class ReflowOutput;
+class WritingMode;
+class DisplayItemClip;
+class EffectSet;
+struct ActiveScrolledRoot;
+class ScrollContainerFrame;
+enum class ScrollOrigin : uint8_t;
+enum class StyleImageOrientation : uint8_t;
+enum class StyleSystemFont : uint8_t;
+enum class StyleScrollbarWidth : uint8_t;
+struct OverflowAreas;
+namespace dom {
+class CanvasRenderingContext2D;
+class DOMRectList;
+class Document;
+class Element;
+class Event;
+class HTMLImageElement;
+class HTMLCanvasElement;
+class HTMLVideoElement;
+class ImageBitmap;
+class InspectorFontFace;
+class OffscreenCanvas;
+class Selection;
+class VideoFrame;
+}  // namespace dom
+namespace gfx {
+struct RectCornerRadii;
+enum class ShapedTextFlags : uint16_t;
+}  // namespace gfx
+namespace image {
+class ImageIntRegion;
+struct Resolution;
+}  // namespace image
+namespace layers {
+struct FrameMetrics;
+struct ScrollMetadata;
+class Image;
+class StackingContextHelper;
+class Layer;
+class WebRenderLayerManager;
+}  // namespace layers
+namespace widget {
+enum class TransparencyMode : uint8_t;
+}
+}  // namespace mozilla
+
+// Flags to customize the behavior of nsLayoutUtils::DrawString.
+enum class DrawStringFlags {
+  Default = 0x0,
+  ForceHorizontal = 0x1  // Forces the text to be drawn horizontally.
+};
+MOZ_MAKE_ENUM_CLASS_BITWISE_OPERATORS(DrawStringFlags)
+
+namespace mozilla {
+
+class RectCallback {
+ public:
+  virtual void AddRect(const nsRect& aRect) = 0;
+};
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 13, $0.06):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "enum class LayoutFrameType" layout | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/ReflowInput.h:34:enum class LayoutFrameType : uint8_t;
+layout/generic/nsIFrame.h:175:enum class LayoutFrameType : uint8_t {
+layout/base/nsLayoutUtils.h:79:enum class LayoutFrameType : uint8_t;
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 14, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '160,240p' layout/generic/nsIFrame.h
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+}  // namespace mozilla
+
+//----------------------------------------------------------------------
+
+// 1 million CSS pixels less than our max app unit measure.
+// For reflowing with an "infinite" available inline space per [css-sizing].
+// (reflowing with an NS_UNCONSTRAINEDSIZE available inline size isn't allowed
+//  and leads to assertions)
+#define INFINITE_ISIZE_COORD nscoord(NS_MAXSIZE - (1000000 * 60))
+
+//----------------------------------------------------------------------
+
+namespace mozilla {
+
+enum class LayoutFrameType : uint8_t {
+#define FRAME_TYPE(ty_, ...) ty_,
+#include "mozilla/FrameTypeList.h"
+#undef FRAME_TYPE
+};
+
+}  // namespace mozilla
+
+enum nsSelectionAmount {
+  eSelectCharacter = 0,  // a single Unicode character;
+                         // do not use this (prefer Cluster) unless you
+                         // are really sure it's what you want
+  eSelectCluster = 1,    // a grapheme cluster: this is usually the right
+                         // choice for movement or selection by "character"
+                         // as perceived by the user
+  eSelectWord = 2,
+  eSelectWordNoSpace = 3,  // select a "word" without selecting the following
+                           // space, no matter what the default platform
+                           // behavior is
+  eSelectLine = 4,         // previous drawn line in flow.
+  // NOTE that selection code depends on the ordering of the above values,
+  // allowing simple <= tests to check categories of caret movement.
+  // Don't rearrange without checking the usage in nsSelection.cpp!
+
+  eSelectBeginLine = 5,
+  eSelectEndLine = 6,
+  eSelectNoAmount = 7,  // just bounce back current offset.
+  eSelectParagraph = 8  // select a "paragraph"
+};
+
+//----------------------------------------------------------------------
+// Reflow status returned by the Reflow() methods.
+class nsReflowStatus final {
+ public:
+  nsReflowStatus()
+      : mFloatClearType(mozilla::UsedClear::None),
+        mInlineBreak(InlineBreak::None),
+        mCompletion(Completion::FullyComplete),
+        mNextInFlowNeedsReflow(false),
+        mFirstLetterComplete(false) {}
+
+  // Reset all the member variables.
+  void Reset() {
+    mFloatClearType = mozilla::UsedClear::None;
+    mInlineBreak = InlineBreak::None;
+    mCompletion = Completion::FullyComplete;
+    mNextInFlowNeedsReflow = false;
+    mFirstLetterComplete = false;
+  }
+
+  // Return true if all member variables have their default values.
+  bool IsEmpty() const {
+    return (IsFullyComplete() && !IsInlineBreak() && !mNextInFlowNeedsReflow &&
+            !mFirstLetterComplete);
+  }
+
+  // There are three possible completion statuses, represented by
+  // mCompletion.
+  //
+  // Incomplete means the frame does *not* map all its content, and the
+  // parent frame should create a continuing frame.
+  //
+  // OverflowIncomplete means that the frame has an overflow that is not
+  // complete, but its own box is complete. (This happens when the content
+  // overflows a fixed-height box.) The reflower should place and size the
+  // frame and continue its reflow, but it needs to create an overflow
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 15, $0.07):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,120p' mozilla/FrameTypeList.h
+```
+
+Tool:
+<returncode>
+2
+<output>
+sed: can't read mozilla/FrameTypeList.h: No such file or directory
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 16, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,120p' layout/generic/mozilla/FrameTypeList.h 2>/dev/null || sed -n '1,120p' mozilla/FrameTypeList.h 2>/dev/null 
+|| true
+ls -R mozilla 2>/dev/null | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 17, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+find . -path '*FrameTypeList.h' | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 18, $0.08):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+find . -name 'FrameTypeList.h' | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 19, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+find . -path '*FrameTypeList.h.in' -o -path '*FrameTypeList.h*' | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 20, $0.09):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+ls layout/generic/mozilla 2>/dev/null | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 21, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "FRAME_TYPE\(" -S . | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+grep: invalid option -- 'S'
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Try 'grep --help' for more information.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 22, $0.10):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "FRAME_TYPE(" . | head
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+An error occurred while executing the command: Command 
+'RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "FRAME_TYPE(" . | head' timed out after 30 seconds
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 23, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+find layout -maxdepth 2 -type f -name '*FrameType*' | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 24, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "FrameTypeList" layout | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/FrameClasses.py:4:# Frame class definitions, used to generate FrameIdList.h and FrameTypeList.h
+layout/generic/nsIFrame.h:177:#include "mozilla/FrameTypeList.h"
+layout/generic/nsIFrame.h:3597:#include "mozilla/FrameTypeList.h"
+layout/generic/moz.build:138:    "!FrameTypeList.h",
+layout/generic/moz.build:264:    "FrameTypeList.h",
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 25, $0.11):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+ls layout/generic | grep FrameTypeList || true
+ls layout/generic | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+AnonymousContentKey.h
+AspectRatio.cpp
+AspectRatio.h
+AutoCopyListener.h
+BRFrame.cpp
+BlockReflowState.cpp
+BlockReflowState.h
+CSSAlignUtils.cpp
+CSSAlignUtils.h
+CSSOrderAwareFrameIterator.cpp
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 26, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+ls layout/generic | grep FrameType || true
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 27, $0.12):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,220p' layout/generic/moz.build
+```
+
+Tool:
+<returncode>
+0
+<output>
+# -*- Mode: python; indent-tabs-mode: nil; tab-width: 40 -*-
+# vim: set filetype=python:
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+with Files("nsBlock*"):
+    # Parts of these files are really Layout: Floats
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("Block*"):
+    # Parts of these files are really Layout: Floats
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("nsColumn*"):
+    BUG_COMPONENT = ("Core", "Layout: Columns")
+
+with Files("Column*"):
+    BUG_COMPONENT = ("Core", "Layout: Columns")
+
+with Files("nsLine*"):
+    # Parts of these files are really Layout: Floats
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("nsInlineFrame.*"):
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("BRFrame.*"):
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("WBRFrame.*"):
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("nsFirstLetterFrame.*"):
+    BUG_COMPONENT = ("Core", "Layout: Block and Inline")
+
+with Files("MathML*"):
+    BUG_COMPONENT = ("Core", "MathML")
+
+with Files("Text*"):
+    BUG_COMPONENT = ("Core", "Layout: Text and Fonts")
+
+with Files("nsText*"):
+    BUG_COMPONENT = ("Core", "Layout: Text and Fonts")
+
+with Files("nsFrameSetFrame*"):
+    BUG_COMPONENT = ("Core", "Layout: Images, Video, and HTML Frames")
+
+with Files("nsSubDocumentFrame*"):
+    BUG_COMPONENT = ("Core", "Layout: Images, Video, and HTML Frames")
+
+with Files("nsFlex*"):
+    BUG_COMPONENT = ("Core", "Layout: Flexbox")
+
+with Files("nsFloatManager.*"):
+    BUG_COMPONENT = ("Core", "Layout: Floats")
+
+with Files("nsIntervalSet.*"):
+    BUG_COMPONENT = ("Core", "Layout: Floats")
+
+with Files("nsGrid*"):
+    BUG_COMPONENT = ("Core", "Layout: Grid")
+
+with Files("nsHTMLCanvasFrame.*"):
+    BUG_COMPONENT = ("Core", "Layout: Images, Video, and HTML Frames")
+
+with Files("nsImage*"):
+    BUG_COMPONENT = ("Core", "Layout: Images, Video, and HTML Frames")
+
+with Files("nsAbsoluteContainingBlock.*"):
+    BUG_COMPONENT = ("Core", "Layout: Positioned")
+
+with Files("Sticky*"):
+    BUG_COMPONENT = ("Core", "Layout: Positioned")
+
+with Files("nsRuby*"):
+    BUG_COMPONENT = ("Core", "Layout: Ruby")
+
+with Files("Ruby*"):
+    BUG_COMPONENT = ("Core", "Layout: Ruby")
+
+with Files("*Scroll*"):
+    BUG_COMPONENT = ("Core", "Layout: Scrolling and Overflow")
+
+with Files("nsFont*"):
+    BUG_COMPONENT = ("Core", "Layout: Text and Fonts")
+
+with Files("nsVideoFrame.*"):
+    BUG_COMPONENT = ("Core", "Audio/Video")
+
+EXPORTS += [
+    "JustificationUtils.h",
+    "nsAtomicContainerFrame.h",
+    "nsBlockFrame.h",
+    "nsCanvasFrame.h",
+    "nsContainerFrame.h",
+    "nsDirection.h",
+    "nsFloatManager.h",
+    "nsFrameList.h",
+    "nsFrameSelection.h",
+    "nsFrameState.h",
+    "nsFrameStateBits.h",
+    "nsHTMLParts.h",
+    "nsIAnonymousContentCreator.h",
+    "nsIFrame.h",
+    "nsIFrameInlines.h",
+    "nsILineIterator.h",
+    "nsIntervalSet.h",
+    "nsIScrollPositionListener.h",
+    "nsIStatefulFrame.h",
+    "nsLineBox.h",
+    "nsPageSequenceFrame.h",
+    "nsPlaceholderFrame.h",
+    "nsQueryFrame.h",
+    "nsRubyBaseContainerFrame.h",
+    "nsRubyBaseFrame.h",
+    "nsRubyFrame.h",
+    "nsRubyTextContainerFrame.h",
+    "nsRubyTextFrame.h",
+    "nsSplittableFrame.h",
+    "nsSubDocumentFrame.h",
+    "nsTextFrame.h",
+    "nsTextFrameUtils.h",
+    "nsTextRunTransformations.h",
+    "RubyUtils.h",
+    "ScrollAnimationBezierPhysics.h",
+    "ScrollAnimationMSDPhysics.h",
+    "ScrollAnimationPhysics.h",
+    "ScrollbarActivity.h",
+    "ScrollSnap.h",
+    "ScrollVelocityQueue.h",
+    "TextDrawTarget.h",
+    "Visibility.h",
+]
+
+EXPORTS.mozilla += [
+    "!FrameIdList.h",
+    "!FrameTypeList.h",
+    "AnonymousContentKey.h",
+    "AspectRatio.h",
+    "AutoCopyListener.h",
+    "ColumnUtils.h",
+    "CSSAlignUtils.h",
+    "CSSOrderAwareFrameIterator.h",
+    "IntrinsicISizesCache.h",
+    "LayoutMessageUtils.h",
+    "nsVideoFrame.h",
+    "PrintedSheetFrame.h",
+    "ReflowInput.h",
+    "ReflowOutput.h",
+    "ScrollbarPreferences.h",
+    "ScrollContainerFrame.h",
+    "ScrollGeneration.h",
+    "ScrollOrigin.h",
+    "ScrollPositionUpdate.h",
+    "ScrollSnapInfo.h",
+    "ScrollSnapTargetId.h",
+    "SelectionMovementUtils.h",
+    "ViewportFrame.h",
+    "WritingModes.h",
+]
+
+EXPORTS.mozilla.layout += [
+    "ScrollAnchorContainer.h",
+]
+
+UNIFIED_SOURCES += [
+    "AspectRatio.cpp",
+    "BlockReflowState.cpp",
+    "BRFrame.cpp",
+    "ColumnSetWrapperFrame.cpp",
+    "ColumnUtils.cpp",
+    "CSSAlignUtils.cpp",
+    "CSSOrderAwareFrameIterator.cpp",
+    "MathMLTextRunFactory.cpp",
+    "MiddleCroppingBlockFrame.cpp",
+    "nsAbsoluteContainingBlock.cpp",
+    "nsBackdropFrame.cpp",
+    "nsBlockFrame.cpp",
+    "nsBlockReflowContext.cpp",
+    "nsCanvasFrame.cpp",
+    "nsColumnSetFrame.cpp",
+    "nsContainerFrame.cpp",
+    "nsFirstLetterFrame.cpp",
+    "nsFlexContainerFrame.cpp",
+    "nsFloatManager.cpp",
+    "nsFontInflationData.cpp",
+    "nsFrameList.cpp",
+    "nsFrameSelection.cpp",
+    "nsFrameSetFrame.cpp",
+    "nsFrameState.cpp",
+    "nsGridContainerFrame.cpp",
+    "nsHTMLCanvasFrame.cpp",
+    "nsIFrame.cpp",
+    "nsILineIterator.cpp",
+    "nsImageFrame.cpp",
+    "nsImageMap.cpp",
+    "nsInlineFrame.cpp",
+    "nsIntervalSet.cpp",
+    "nsLeafFrame.cpp",
+    "nsLineBox.cpp",
+    "nsLineLayout.cpp",
+    "nsPageContentFrame.cpp",
+    "nsPageFrame.cpp",
+    "nsPageSequenceFrame.cpp",
+    "nsPlaceholderFrame.cpp",
+    "nsRubyBaseContainerFrame.cpp",
+    "nsRubyBaseFrame.cpp",
+    "nsRubyContentFrame.cpp",
+    "nsRubyFrame.cpp",
+    "nsRubyTextContainerFrame.cpp",
+    "nsRubyTextFrame.cpp",
+    "nsSplittableFrame.cpp",
+    "nsSubDocumentFrame.cpp",
+    "nsTextFrame.cpp",
+    "nsTextFrameUtils.cpp",
+    "nsTextPaintStyle.cpp",
+    "nsTextRunTransformations.cpp",
+    "nsVideoFrame.cpp",
+    "PrintedSheetFrame.cpp",
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 28, $0.13):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '5300,5410p' layout/generic/FrameClasses.py
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 29, $0.14):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,140p' layout/generic/FrameClasses.py
+```
+
+Tool:
+<returncode>
+0
+<output>
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+# Frame class definitions, used to generate FrameIdList.h and FrameTypeList.h
+
+from FrameClass import AbstractFrame, Frame
+
+# Most frames support these.
+COMMON = {
+    "SupportsCSSTransforms",
+    "SupportsContainLayoutAndPaint",
+    "SupportsAspectRatio",
+}
+LEAF = {"Leaf"}
+MATHML = {"MathML"}
+SVG = {"SVG"}
+BFC = {"BlockFormattingContext"}
+LINE_PARTICIPANT = {"LineParticipant"}
+
+BLOCK = COMMON | {"CanContainOverflowContainers"}
+
+REPLACED = COMMON | {"Replaced"}
+REPLACED_SIZING = REPLACED | {"ReplacedSizing"}
+
+TABLE = COMMON - {"SupportsCSSTransforms"}
+TABLE_PART = {"SupportsCSSTransforms", "TablePart"}
+TABLE_CELL = TABLE_PART | {"SupportsContainLayoutAndPaint"}
+MATHML_CONTAINER = (COMMON - {"SupportsContainLayoutAndPaint"}) | MATHML
+SVG_CONTENT = (COMMON - {"SupportsContainLayoutAndPaint"}) | SVG
+SVG_CONTAINER = SVG_CONTENT | {"SVGContainer"}
+SVG_RENDERING_OBSERVER_CONTAINER = SVG_CONTAINER | {"SVGRenderingObserverContainer"}
+
+# NOTE: Intentionally not including "COMMON" here.
+INLINE = LINE_PARTICIPANT | {"BidiInlineContainer"}
+RUBY_CONTENT = LINE_PARTICIPANT
+# FIXME(bug 713387): Shouldn't be Replaced, probably.
+TEXT = COMMON | LINE_PARTICIPANT | {"Replaced"} | LEAF
+
+# See FrameClass.py and GenerateFrameLists.py for implementation details.
+# The following is a list of all the frame classes, followed by the frame type,
+# and a set of flags.
+#
+# The frame type is somewhat arbitrary (could literally be anything) but for
+# new frame class implementations it's probably a good idea to make it a unique
+# string (maybe matching the frame name).
+#
+# See bug 1555477 for some related discussion about the whole Type() set-up.
+FRAME_CLASSES = [
+    Frame("BRFrame", "Br", REPLACED | LINE_PARTICIPANT | LEAF),
+    Frame("nsBCTableCellFrame", "TableCell", TABLE_CELL),
+    Frame("nsBackdropFrame", "Backdrop", COMMON | LEAF),
+    Frame("nsBlockFrame", "Block", BLOCK),
+    Frame("nsCanvasFrame", "Canvas", BLOCK),
+    Frame("nsCheckboxRadioFrame", "CheckboxRadio", REPLACED | LEAF),
+    Frame("InputButtonControlFrame", "InputButtonControl", REPLACED | LEAF),
+    Frame("nsColorControlFrame", "ColorControl", REPLACED | LEAF),
+    Frame("nsColumnSetFrame", "ColumnSet", COMMON),
+    Frame("ColumnSetWrapperFrame", "ColumnSetWrapper", BLOCK | BFC),
+    Frame("nsComboboxControlFrame", "ComboboxControl", REPLACED | LEAF),
+    Frame("ComboboxLabelFrame", "Block", BLOCK),
+    Frame("nsContinuingTextFrame", "Text", TEXT),
+    Frame("nsDateTimeControlFrame", "DateTimeControl", REPLACED),
+    Frame("nsFieldSetFrame", "FieldSet", BLOCK),
+    Frame("nsFileControlFrame", "FileControl", REPLACED | LEAF | BFC),
+    Frame("FileControlLabelFrame", "Block", BLOCK | LEAF),
+    Frame("nsFirstLetterFrame", "Letter", INLINE),
+    Frame("nsFloatingFirstLetterFrame", "Letter", INLINE - LINE_PARTICIPANT),
+    Frame("nsFirstLineFrame", "Line", INLINE),
+    Frame("nsFlexContainerFrame", "FlexContainer", BLOCK),
+    Frame("nsIFrame", "None", COMMON),
+    Frame("nsGridContainerFrame", "GridContainer", BLOCK),
+    Frame("nsHTMLCanvasFrame", "HTMLCanvas", REPLACED_SIZING),
+    Frame("nsHTMLFramesetBlankFrame", "None", COMMON | LEAF),
+    Frame("nsHTMLFramesetBorderFrame", "None", COMMON | LEAF),
+    Frame("nsHTMLFramesetFrame", "FrameSet", COMMON | LEAF),
+    Frame("nsImageControlFrame", "ImageControl", REPLACED_SIZING | LEAF),
+    Frame("nsImageFrame", "Image", REPLACED_SIZING | {"LeafDynamic"}),
+    Frame("nsInlineFrame", "Inline", INLINE),
+    Frame("nsListControlFrame", "ListControl", REPLACED),
+    Frame("nsMathMLmathBlockFrame", "Block", BLOCK | MATHML | BFC),
+    Frame("nsMathMLmathInlineFrame", "Inline", INLINE | MATHML),
+    Frame("nsMathMLmencloseFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmfracFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmmultiscriptsFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmoFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmpaddedFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmrootFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmrowFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLmspaceFrame", "None", MATHML_CONTAINER | LEAF),
+    Frame("nsMathMLmtableFrame", "Table", TABLE | MATHML),
+    Frame("nsMathMLmtableWrapperFrame", "TableWrapper", BLOCK | MATHML),
+    Frame("nsMathMLmtdFrame", "TableCell", TABLE_CELL | MATHML),
+    Frame("nsMathMLmtdInnerFrame", "Block", BLOCK | MATHML),
+    Frame("nsMathMLmtrFrame", "TableRow", TABLE_PART | MATHML),
+    Frame("nsMathMLmunderoverFrame", "None", MATHML_CONTAINER),
+    Frame("nsMathMLTokenFrame", "None", MATHML_CONTAINER),
+    Frame("nsMenuPopupFrame", "MenuPopup", BLOCK),
+    Frame("nsNumberControlFrame", "TextInput", REPLACED | LEAF),
+    Frame("nsPageBreakFrame", "PageBreak", COMMON | LEAF),
+    Frame("nsPageContentFrame", "PageContent", BLOCK),
+    Frame("nsPageFrame", "Page", COMMON),
+    Frame("nsPlaceholderFrame", "Placeholder", COMMON | LEAF),
+    Frame("nsProgressFrame", "Progress", REPLACED | LEAF),
+    Frame("nsRangeFrame", "Range", REPLACED | LEAF),
+    Frame("nsRubyBaseContainerFrame", "RubyBaseContainer", RUBY_CONTENT),
+    Frame("nsRubyBaseFrame", "RubyBase", RUBY_CONTENT),
+    Frame("nsRubyFrame", "Ruby", RUBY_CONTENT),
+    Frame("nsRubyTextContainerFrame", "RubyTextContainer", {"None"}),
+    Frame("nsRubyTextFrame", "RubyText", RUBY_CONTENT),
+    Frame("ScrollContainerFrame", "ScrollContainer", COMMON),
+    Frame("SimpleXULLeafFrame", "SimpleXULLeaf", COMMON | LEAF),
+    Frame("nsScrollbarButtonFrame", "SimpleXULLeaf", COMMON | LEAF),
+    Frame("nsScrollbarFrame", "Scrollbar", COMMON),
+    Frame("nsSearchControlFrame", "TextInput", REPLACED | LEAF),
+    Frame("nsSelectsAreaFrame", "Block", BLOCK | BFC),
+    Frame("nsPageSequenceFrame", "PageSequence", COMMON),
+    Frame("nsSliderFrame", "Slider", COMMON),
+    Frame("nsSplitterFrame", "SimpleXULLeaf", COMMON | LEAF),
+    Frame("nsSubDocumentFrame", "SubDocument", REPLACED_SIZING | LEAF),
+    Frame("PrintedSheetFrame", "PrintedSheet", COMMON),
+    Frame("SVGAFrame", "SVGA", SVG_CONTAINER),
+    Frame("SVGClipPathFrame", "SVGClipPath", SVG_RENDERING_OBSERVER_CONTAINER),
+    # Note that not all the SVGContainerFrame classes should have the rendering
+    # observer flag, but the specific instances (used for <svg:defs>) should.
+    Frame("SVGContainerFrame", "None", SVG_RENDERING_OBSERVER_CONTAINER),
+    Frame("SVGFEContainerFrame", "SVGFEContainer", SVG_CONTENT),
+    Frame("SVGFEImageFrame", "SVGFEImage", SVG_CONTENT | LEAF),
+    Frame("SVGFELeafFrame", "SVGFELeaf", SVG_CONTENT | LEAF),
+    Frame("SVGFEUnstyledLeafFrame", "SVGFEUnstyledLeaf", SVG_CONTENT | LEAF),
+    Frame("SVGFilterFrame", "SVGFilter", SVG_RENDERING_OBSERVER_CONTAINER),
+    Frame("SVGForeignObjectFrame", "SVGForeignObject", SVG_CONTENT),
+    Frame("SVGGeometryFrame", "SVGGeometry", SVG_CONTENT | LEAF),
+    Frame("SVGGFrame", "SVGG", SVG_CONTAINER),
+    Frame("SVGImageFrame", "SVGImage", SVG_CONTENT | LEAF),
+    Frame("SVGInnerSVGFrame", "SVGInnerSVG", SVG_CONTAINER),
+    Frame(
+        "SVGLinearGradientFrame", "SVGLinearGradient", SVG_RENDERING_OBSERVER_CONTAINER
+    ),
+    Frame("SVGMarkerFrame", "SVGMarker", SVG_RENDERING_OBSERVER_CONTAINER),
+    Frame("SVGMarkerAnonChildFrame", "SVGMarkerAnonChild", SVG_CONTAINER),
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 30, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "RubyTextContainer" -n layout/generic/FrameClasses.py | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+108:    Frame("nsRubyTextContainerFrame", "RubyTextContainer", {"None"}),
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 31, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "CreateContinuingFrame" -n layout/generic/nsIFrame.h | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 32, $0.15):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "CreateContinuingFrame\(" layout/generic | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+grep: Unmatched ( or \(
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 33, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "CreateContinuingFrame" layout/generic | head -n 50
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/nsImageFrame.h:205:  nsImageFrame* CreateContinuingFrame(mozilla::PresShell*,
+layout/generic/nsContainerFrame.cpp:1212:          nif = PresShell()->FrameConstructor()->CreateContinuingFrame(frame,
+layout/generic/nsContainerFrame.cpp:1361:        PresShell()->FrameConstructor()->CreateContinuingFrame(aFrame, this);
+layout/generic/nsContainerFrame.cpp:1460:        childNIF = fc->CreateContinuingFrame(child, this);
+layout/generic/nsContainerFrame.cpp:1492:        childNIF = fc->CreateContinuingFrame(child, this);
+layout/generic/nsFirstLetterFrame.cpp:356:  nsIFrame* continuation = presShell->FrameConstructor()->CreateContinuingFrame(
+layout/generic/nsFirstLetterFrame.cpp:387:      presShell->FrameConstructor()->CreateContinuingFrame(this, parent, true));
+layout/generic/nsFirstLetterFrame.cpp:405:          presShell->FrameConstructor()->CreateContinuingFrame(
+layout/generic/nsFirstLetterFrame.cpp:414:        presShell->FrameConstructor()->CreateContinuingFrame(
+layout/generic/PrintedSheetFrame.cpp:195:          PresShell()->FrameConstructor()->CreateContinuingFrame(pageFrame,
+layout/generic/nsBlockFrame.cpp:5393:        PresShell()->FrameConstructor()->CreateContinuingFrame(aFrame, this);
+layout/generic/nsBlockFrame.cpp:5425:        PresShell()->FrameConstructor()->CreateContinuingFrame(aFloat, this);
+layout/generic/nsImageFrame.cpp:455:nsImageFrame* nsImageFrame::CreateContinuingFrame(
+layout/generic/nsPageSequenceFrame.cpp:394:          PresShell()->FrameConstructor()->CreateContinuingFrame(kidFrame,
+layout/generic/nsTextFrame.cpp:9498:          PresShell()->FrameConstructor()->CreateContinuingFrame(this,
+layout/generic/nsAbsoluteContainingBlock.cpp:227:                          ->CreateContinuingFrame(kidFrame, 
+aDelegatingFrame);
+layout/generic/nsCanvasFrame.cpp:599:                          ->CreateContinuingFrame(kidFrame, this);
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 34, $0.16):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/generic/nsContainerFrame.cpp | sed -n '1180,1235p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1180        }
+  1181        ReflowOutput desiredSize(wm);
+  1182        ReflowInput reflowInput(aPresContext, aReflowInput, frame, availSpace,
+  1183                                Nothing(), {}, sizeOverride);
+  1184        const nsSize containerSize =
+  1185            aContainerSize ? *aContainerSize
+  1186                           : aReflowInput.AvailableSize(wm).GetPhysicalSize(wm);
+  1187        const LogicalPoint pos(wm, prevInFlow->IStart(wm, containerSize), 0);
+  1188        nsReflowStatus frameStatus;
+  1189  
+  1190        ReflowChild(frame, aPresContext, desiredSize, reflowInput, wm, pos,
+  1191                    containerSize, aFlags, frameStatus, &tracker);
+  1192        FinishReflowChild(frame, aPresContext, desiredSize, &reflowInput, wm, pos,
+  1193                          containerSize, aFlags);
+  1194  
+  1195        // Handle continuations
+  1196        if (!frameStatus.IsFullyComplete()) {
+  1197          if (frame->HasAnyStateBits(NS_FRAME_OUT_OF_FLOW)) {
+  1198            // Abspos frames can't cause their parent to be incomplete,
+  1199            // only overflow incomplete.
+  1200            frameStatus.SetOverflowIncomplete();
+  1201          } else {
+  1202            NS_ASSERTION(frameStatus.IsComplete(),
+  1203                         "overflow container frames can't be incomplete, only "
+  1204                         "overflow-incomplete");
+  1205          }
+  1206  
+  1207          // Acquire a next-in-flow, creating it if necessary
+  1208          nsIFrame* nif = frame->GetNextInFlow();
+  1209          if (!nif) {
+  1210            NS_ASSERTION(frameStatus.NextInFlowNeedsReflow(),
+  1211                         "Someone forgot a NextInFlowNeedsReflow flag");
+  1212            nif = PresShell()->FrameConstructor()->CreateContinuingFrame(frame,
+  1213                                                                         this);
+  1214          } else if (!nif->HasAnyStateBits(NS_FRAME_IS_OVERFLOW_CONTAINER)) {
+  1215            // used to be a normal next-in-flow; steal it from the child list
+  1216            nif->GetParent()->StealFrame(nif);
+  1217          }
+  1218  
+  1219          tracker.Insert(nif, frameStatus);
+  1220        }
+  1221        aStatus.MergeCompletionStatusFrom(frameStatus);
+  1222        // At this point it would be nice to assert
+  1223        // !frame->GetOverflowRect().IsEmpty(), but we have some unsplittable
+  1224        // frames that, when taller than availableHeight will push zero-height
+  1225        // content into a next-in-flow.
+  1226      } else {
+  1227        tracker.Skip(frame, aStatus);
+  1228        if (aReflowInput.mFloatManager) {
+  1229          nsBlockFrame::RecoverFloatsFor(frame, *aReflowInput.mFloatManager,
+  1230                                         aReflowInput.GetWritingMode(),
+  1231                                         aReflowInput.ComputedPhysicalSize());
+  1232        }
+  1233      }
+  1234      ConsiderChildOverflow(aOverflowRects, frame, /* aAsIfScrolled = */ false);
+  1235    }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 35, $0.17):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "unexpected frame type" -n layout/base/nsCSSFrameConstructor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+8041:    MOZ_CRASH("unexpected frame type");
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 36, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "LayoutFrameType::RubyText" -n layout/base/nsCSSFrameConstructor.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+2026:  if (aFrameType == LayoutFrameType::RubyTextContainer) {
+8037:  } else if (LayoutFrameType::RubyTextContainer == frameType) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 37, $0.18):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/base/nsCSSFrameConstructor.cpp | sed -n '1990,2055p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  1990  static bool IsRubyPseudo(nsIFrame* aFrame) {
+  1991    return RubyUtils::IsRubyPseudo(aFrame->Style()->GetPseudoType());
+  1992  }
+  1993  
+  1994  // Note that this is (subtly) different to ParentIsWrapperAnonBox, since
+  1995  // ParentIsWrapperAnonBox is really just about restyles, but there are wrapper
+  1996  // anon boxes that don't need to return true for that...
+  1997  // FIXME(emilio): This should be less complicated, ParentIsWrapperAnonBox should
+  1998  // probably be renamed to something else, and this should just use
+  1999  // IsWrapperAnonBox or similar...
+  2000  static bool IsWrapperPseudo(nsIFrame* aFrame) {
+  2001    auto pseudoType = aFrame->Style()->GetPseudoType();
+  2002    if (!PseudoStyle::IsAnonBox(pseudoType)) {
+  2003      return false;
+  2004    }
+  2005    return PseudoStyle::IsWrapperAnonBox(pseudoType) || IsTablePseudo(aFrame);
+  2006  }
+  2007  
+  2008  /* static */
+  2009  nsCSSFrameConstructor::ParentType nsCSSFrameConstructor::GetParentType(
+  2010      LayoutFrameType aFrameType) {
+  2011    if (aFrameType == LayoutFrameType::Table) {
+  2012      return eTypeTable;
+  2013    }
+  2014    if (aFrameType == LayoutFrameType::TableRowGroup) {
+  2015      return eTypeRowGroup;
+  2016    }
+  2017    if (aFrameType == LayoutFrameType::TableRow) {
+  2018      return eTypeRow;
+  2019    }
+  2020    if (aFrameType == LayoutFrameType::TableColGroup) {
+  2021      return eTypeColGroup;
+  2022    }
+  2023    if (aFrameType == LayoutFrameType::RubyBaseContainer) {
+  2024      return eTypeRubyBaseContainer;
+  2025    }
+  2026    if (aFrameType == LayoutFrameType::RubyTextContainer) {
+  2027      return eTypeRubyTextContainer;
+  2028    }
+  2029    if (aFrameType == LayoutFrameType::Ruby) {
+  2030      return eTypeRuby;
+  2031    }
+  2032  
+  2033    return eTypeBlock;
+  2034  }
+  2035  
+  2036  // Pull all the captions present in aItems out into aCaptions.
+  2037  static void PullOutCaptionFrames(nsFrameList& aList, nsFrameList& aCaptions) {
+  2038    nsIFrame* child = aList.FirstChild();
+  2039    while (child) {
+  2040      nsIFrame* nextSibling = child->GetNextSibling();
+  2041      if (child->StyleDisplay()->mDisplay == StyleDisplay::TableCaption) {
+  2042        aList.RemoveFrame(child);
+  2043        aCaptions.AppendFrame(nullptr, child);
+  2044      }
+  2045      child = nextSibling;
+  2046    }
+  2047  }
+  2048  
+  2049  // Construct the outer, inner table frames and the children frames for the
+  2050  // table.
+  2051  // XXX Page break frames for pseudo table frames are not constructed to avoid
+  2052  // the risk associated with revising the pseudo frame mechanism. The long term
+  2053  // solution of having frames handle page-break-before/after will solve the
+  2054  // problem.
+  2055  nsIFrame* nsCSSFrameConstructor::ConstructTable(nsFrameConstructorState& aState,
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 38, $0.19):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "eTypeRubyTextContainer" layout/base/nsCSSFrameConstructor.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+2027:    return eTypeRubyTextContainer;
+4408:              FCDATA_DESIRED_PARENT_TYPE_TO_BITS(eTypeRubyTextContainer));
+8637:              FCDATA_DESIRED_PARENT_TYPE_TO_BITS(eTypeRubyTextContainer) |
+8815:    parentType = eTypeRubyTextContainer;
+8846:  if (wrapperType != eTypeRubyTextContainer) {
+8890:    } else if (wrapperType == eTypeRubyTextContainer &&
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 39, $0.20):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+nl -ba layout/base/nsCSSFrameConstructor.cpp | sed -n '8760,8925p'
+```
+
+Tool:
+<returncode>
+0
+<output>
+  8760    MOZ_ASSERT(aPrevDisplay.IsRuby() && aNextDisplay.IsRuby());
+  8761    if (aPrevDisplay == aNextDisplay &&
+  8762        (aPrevDisplay == StyleDisplay::RubyBase ||
+  8763         aPrevDisplay == StyleDisplay::RubyText)) {
+  8764      return eRubyInterLeafWhitespace;
+  8765    }
+  8766    if (aNextDisplay == StyleDisplay::RubyText ||
+  8767        aNextDisplay == StyleDisplay::RubyTextContainer) {
+  8768      return eRubyInterLevelWhitespace;
+  8769    }
+  8770    return eRubyInterSegmentWhitespace;
+  8771  }
+  8772  
+  8773  /**
+  8774   * This function checks the content from |aStartIter| to |aEndIter|,
+  8775   * determines whether it contains only whitespace, and if yes,
+  8776   * interprets the type of whitespace. This method does not change
+  8777   * any of the iters.
+  8778   */
+  8779  /* static */ nsCSSFrameConstructor::RubyWhitespaceType
+  8780  nsCSSFrameConstructor::InterpretRubyWhitespace(nsFrameConstructorState& aState,
+  8781                                                 const FCItemIterator& aStartIter,
+  8782                                                 const FCItemIterator& aEndIter) {
+  8783    if (!aStartIter.item().IsWhitespace(aState)) {
+  8784      return eRubyNotWhitespace;
+  8785    }
+  8786  
+  8787    FCItemIterator spaceEndIter(aStartIter);
+  8788    spaceEndIter.SkipWhitespace(aState);
+  8789    if (spaceEndIter != aEndIter) {
+  8790      return eRubyNotWhitespace;
+  8791    }
+  8792  
+  8793    // Any leading or trailing whitespace in non-pseudo ruby box
+  8794    // should have been trimmed, hence there should not be any
+  8795    // whitespace at the start or the end.
+  8796    MOZ_ASSERT(!aStartIter.AtStart() && !aEndIter.IsDone());
+  8797    FCItemIterator prevIter(aStartIter);
+  8798    prevIter.Prev();
+  8799    return ComputeRubyWhitespaceType(
+  8800        prevIter.item().mComputedStyle->StyleDisplay()->mDisplay,
+  8801        aEndIter.item().mComputedStyle->StyleDisplay()->mDisplay);
+  8802  }
+  8803  
+  8804  /**
+  8805   * This function eats up consecutive items which do not want the current
+  8806   * parent into either a ruby base box or a ruby text box.  When it
+  8807   * returns, |aIter| points to the first item it doesn't wrap.
+  8808   */
+  8809  void nsCSSFrameConstructor::WrapItemsInPseudoRubyLeafBox(
+  8810      FCItemIterator& aIter, ComputedStyle* aParentStyle,
+  8811      nsIContent* aParentContent) {
+  8812    StyleDisplay parentDisplay = aParentStyle->StyleDisplay()->mDisplay;
+  8813    ParentType parentType, wrapperType;
+  8814    if (parentDisplay == StyleDisplay::RubyTextContainer) {
+  8815      parentType = eTypeRubyTextContainer;
+  8816      wrapperType = eTypeRubyText;
+  8817    } else {
+  8818      MOZ_ASSERT(parentDisplay == StyleDisplay::RubyBaseContainer);
+  8819      parentType = eTypeRubyBaseContainer;
+  8820      wrapperType = eTypeRubyBase;
+  8821    }
+  8822  
+  8823    MOZ_ASSERT(aIter.item().DesiredParentType() != parentType,
+  8824               "Should point to something needs to be wrapped.");
+  8825  
+  8826    FCItemIterator endIter(aIter);
+  8827    endIter.SkipItemsNotWantingParentType(parentType);
+  8828  
+  8829    WrapItemsInPseudoParent(aParentContent, aParentStyle, wrapperType, aIter,
+  8830                            endIter);
+  8831  }
+  8832  
+  8833  /**
+  8834   * This function eats up consecutive items into a ruby level container.
+  8835   * It may create zero or one level container. When it returns, |aIter|
+  8836   * points to the first item it doesn't wrap.
+  8837   */
+  8838  void nsCSSFrameConstructor::WrapItemsInPseudoRubyLevelContainer(
+  8839      nsFrameConstructorState& aState, FCItemIterator& aIter,
+  8840      ComputedStyle* aParentStyle, nsIContent* aParentContent) {
+  8841    MOZ_ASSERT(aIter.item().DesiredParentType() != eTypeRuby,
+  8842               "Pointing to a level container?");
+  8843  
+  8844    FrameConstructionItem& firstItem = aIter.item();
+  8845    ParentType wrapperType = firstItem.DesiredParentType();
+  8846    if (wrapperType != eTypeRubyTextContainer) {
+  8847      // If the first item is not ruby text,
+  8848      // it should be in a base container.
+  8849      wrapperType = eTypeRubyBaseContainer;
+  8850    }
+  8851  
+  8852    FCItemIterator endIter(aIter);
+  8853    do {
+  8854      if (endIter.SkipItemsWantingParentType(wrapperType) ||
+  8855          // If the skipping above stops at some item which wants a
+  8856          // different ruby parent, then we have finished.
+  8857          IsRubyParentType(endIter.item().DesiredParentType())) {
+  8858        // No more items need to be wrapped in this level container.
+  8859        break;
+  8860      }
+  8861  
+  8862      FCItemIterator contentEndIter(endIter);
+  8863      contentEndIter.SkipItemsNotWantingRubyParent();
+  8864      // endIter must be on something doesn't want a ruby parent.
+  8865      MOZ_ASSERT(contentEndIter != endIter);
+  8866  
+  8867      // InterpretRubyWhitespace depends on the fact that any leading or
+  8868      // trailing whitespace described in the spec have been trimmed at
+  8869      // this point. With this precondition, it is safe not to check
+  8870      // whether contentEndIter has been done.
+  8871      RubyWhitespaceType whitespaceType =
+  8872          InterpretRubyWhitespace(aState, endIter, contentEndIter);
+  8873      if (whitespaceType == eRubyInterLevelWhitespace) {
+  8874        // Remove inter-level whitespace.
+  8875        bool atStart = (aIter == endIter);
+  8876        endIter.DeleteItemsTo(this, contentEndIter);
+  8877        if (atStart) {
+  8878          aIter = endIter;
+  8879        }
+  8880      } else if (whitespaceType == eRubyInterSegmentWhitespace) {
+  8881        // If this level container starts with inter-segment whitespaces,
+  8882        // wrap them. Break at contentEndIter. Otherwise, leave it here.
+  8883        // Break at endIter. They will be wrapped when we are here again.
+  8884        if (aIter == endIter) {
+  8885          MOZ_ASSERT(wrapperType == eTypeRubyBaseContainer,
+  8886                     "Inter-segment whitespace should be wrapped in rbc");
+  8887          endIter = contentEndIter;
+  8888        }
+  8889        break;
+  8890      } else if (wrapperType == eTypeRubyTextContainer &&
+  8891                 whitespaceType != eRubyInterLeafWhitespace) {
+  8892        // Misparented inline content that's not inter-annotation
+  8893        // whitespace doesn't belong in a pseudo ruby text container.
+  8894        // Break at endIter.
+  8895        break;
+  8896      } else {
+  8897        endIter = contentEndIter;
+  8898      }
+  8899    } while (!endIter.IsDone());
+  8900  
+  8901    // It is possible that everything our parent wants us to wrap is
+  8902    // simply an inter-level whitespace, which has been trimmed, or
+  8903    // an inter-segment whitespace, which will be wrapped later.
+  8904    // In those cases, don't create anything.
+  8905    if (aIter != endIter) {
+  8906      WrapItemsInPseudoParent(aParentContent, aParentStyle, wrapperType, aIter,
+  8907                              endIter);
+  8908    }
+  8909  }
+  8910  
+  8911  /**
+  8912   * This function trims leading and trailing whitespaces
+  8913   * in the given item list.
+  8914   */
+  8915  void nsCSSFrameConstructor::TrimLeadingAndTrailingWhitespaces(
+  8916      nsFrameConstructorState& aState, FrameConstructionItemList& aItems) {
+  8917    FCItemIterator iter(aItems);
+  8918    if (!iter.IsDone() && iter.item().IsWhitespace(aState)) {
+  8919      FCItemIterator spaceEndIter(iter);
+  8920      spaceEndIter.SkipWhitespace(aState);
+  8921      iter.DeleteItemsTo(this, spaceEndIter);
+  8922    }
+  8923  
+  8924    iter.SetToEnd();
+  8925    if (!iter.AtStart()) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 40, $0.21):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "RubyBase" -n layout/base/nsCSSFrameConstructor.cpp | grep CreateContinuingFrame | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 41, $0.21):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "LayoutFrameType::RubyBase" layout/base/nsCSSFrameConstructor.cpp | head -n 20
+```
+
+Tool:
+<returncode>
+0
+<output>
+2023:  if (aFrameType == LayoutFrameType::RubyBaseContainer) {
+8034:  } else if (LayoutFrameType::RubyBaseContainer == frameType) {
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 42, $0.22):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+cat > /data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry/plan.md << 'PLANEOF'
+## Violated condition
+proposition: In nsCSSFrameConstructor::CreateContinuingFrame, `aFrame->Type()` is one of the LayoutFrameType values handled
+by the function (i.e. not falling into the final `else` that calls `MOZ_CRASH("unexpected frame type")`).
+evidence: crash report shows MOZ_CRASH("unexpected frame type") at layout/base/nsCSSFrameConstructor.cpp:8053; the only 
+`MOZ_CRASH("unexpected frame type")` in this function is at line 8041, indicating an unhandled `frameType`.
+
+## Where it should have been established
+file: layout/base/nsCSSFrameConstructor.cpp
+function: nsCSSFrameConstructor::CreateContinuingFrame
+line: 7930
+why it fails: the function’s frame-type dispatch is incomplete: some splittable frame types that can legitimately need 
+continuations (e.g. RubyBase / RubyText frames, and potentially other line-participant ruby frames) are not handled, so 
+when reflow requests a continuation for such a frame (via nsBlockFrame::CreateContinuationFor), it reaches the default case
+and crashes.
+
+## Hypothesis
+A ruby leaf frame (likely LayoutFrameType::RubyBase or LayoutFrameType::RubyText) can be split across columns/pages, but 
+CreateContinuingFrame doesn’t implement continuation creation for that frame type.
+
+## Would refute this
+Seeing code paths that guarantee nsBlockFrame (and other callers) never call CreateContinuingFrame on ruby leaf frames (or 
+that ruby leaf frames are unsplittable / never incomplete), or seeing that those frame types are already handled in this 
+function.
+PLANEOF
+cat /data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry/plan.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Violated condition
+proposition: In nsCSSFrameConstructor::CreateContinuingFrame, `aFrame->Type()` is one of the LayoutFrameType values handled
+by the function (i.e. not falling into the final `else` that calls `MOZ_CRASH("unexpected frame type")`).
+evidence: crash report shows MOZ_CRASH("unexpected frame type") at layout/base/nsCSSFrameConstructor.cpp:8053; the only 
+`MOZ_CRASH("unexpected frame type")` in this function is at line 8041, indicating an unhandled `frameType`.
+
+## Where it should have been established
+file: layout/base/nsCSSFrameConstructor.cpp
+function: nsCSSFrameConstructor::CreateContinuingFrame
+line: 7930
+why it fails: the function’s frame-type dispatch is incomplete: some splittable frame types that can legitimately need 
+continuations (e.g. RubyBase / RubyText frames, and potentially other line-participant ruby frames) are not handled, so 
+when reflow requests a continuation for such a frame (via nsBlockFrame::CreateContinuationFor), it reaches the default case
+and crashes.
+
+## Hypothesis
+A ruby leaf frame (likely LayoutFrameType::RubyBase or LayoutFrameType::RubyText) can be split across columns/pages, but 
+CreateContinuingFrame doesn’t implement continuation creation for that frame type.
+
+## Would refute this
+Seeing code paths that guarantee nsBlockFrame (and other callers) never call CreateContinuingFrame on ruby leaf frames (or 
+that ruby leaf frames are unsplittable / never incomplete), or seeing that those frame types are already handled in this 
+function.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 43, $0.23):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "NS_NewRubyBaseFrame" layout | head
+grep -RIn "NS_NewRubyTextFrame" layout | head
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/nsRubyBaseFrame.cpp:30:nsContainerFrame* NS_NewRubyBaseFrame(mozilla::PresShell* aPresShell,
+layout/generic/nsRubyBaseFrame.h:22:nsContainerFrame* NS_NewRubyBaseFrame(mozilla::PresShell* aPresShell,
+layout/generic/nsRubyBaseFrame.h:35:  friend nsContainerFrame* NS_NewRubyBaseFrame(mozilla::PresShell* aPresShell,
+layout/base/nsCSSFrameConstructor.cpp:4392:          ToCreationFunc(NS_NewRubyBaseFrame),
+layout/base/nsCSSFrameConstructor.cpp:8620:        {{ToCreationFunc(NS_NewRubyBaseFrame),
+layout/generic/nsRubyTextFrame.h:22:nsContainerFrame* NS_NewRubyTextFrame(mozilla::PresShell* aPresShell,
+layout/generic/nsRubyTextFrame.h:48:  friend nsContainerFrame* NS_NewRubyTextFrame(mozilla::PresShell* aPresShell,
+layout/generic/nsRubyTextFrame.cpp:30:nsContainerFrame* NS_NewRubyTextFrame(PresShell* aPresShell,
+layout/base/nsCSSFrameConstructor.cpp:4406:          ToCreationFunc(NS_NewRubyTextFrame),
+layout/base/nsCSSFrameConstructor.cpp:8634:        {{ToCreationFunc(NS_NewRubyTextFrame),
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 44, $0.24):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+sed -n '1,120p' layout/generic/nsRubyBaseFrame.cpp
+sed -n '1,120p' layout/generic/nsRubyTextFrame.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* rendering object for CSS "display: ruby-base" */
+
+#include "nsRubyBaseFrame.h"
+
+#include "mozilla/ComputedStyle.h"
+#include "mozilla/PresShell.h"
+#include "mozilla/WritingModes.h"
+#include "nsLineLayout.h"
+#include "nsPresContext.h"
+
+using namespace mozilla;
+
+//----------------------------------------------------------------------
+
+// Frame class boilerplate
+// =======================
+
+NS_QUERYFRAME_HEAD(nsRubyBaseFrame)
+  NS_QUERYFRAME_ENTRY(nsRubyBaseFrame)
+NS_QUERYFRAME_TAIL_INHERITING(nsRubyContentFrame)
+
+NS_IMPL_FRAMEARENA_HELPERS(nsRubyBaseFrame)
+
+nsContainerFrame* NS_NewRubyBaseFrame(mozilla::PresShell* aPresShell,
+                                      ComputedStyle* aStyle) {
+  return new (aPresShell) nsRubyBaseFrame(aStyle, aPresShell->GetPresContext());
+}
+
+//----------------------------------------------------------------------
+
+// nsRubyBaseFrame Method Implementations
+// ======================================
+
+#ifdef DEBUG_FRAME_DUMP
+nsresult nsRubyBaseFrame::GetFrameName(nsAString& aResult) const {
+  return MakeFrameName(u"RubyBase"_ns, aResult);
+}
+#endif
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* rendering object for CSS "display: ruby-text" */
+
+#include "nsRubyTextFrame.h"
+
+#include "mozilla/ComputedStyle.h"
+#include "mozilla/PresShell.h"
+#include "mozilla/WritingModes.h"
+#include "nsLineLayout.h"
+#include "nsPresContext.h"
+
+using namespace mozilla;
+
+//----------------------------------------------------------------------
+
+// Frame class boilerplate
+// =======================
+
+NS_QUERYFRAME_HEAD(nsRubyTextFrame)
+  NS_QUERYFRAME_ENTRY(nsRubyTextFrame)
+NS_QUERYFRAME_TAIL_INHERITING(nsRubyContentFrame)
+
+NS_IMPL_FRAMEARENA_HELPERS(nsRubyTextFrame)
+
+nsContainerFrame* NS_NewRubyTextFrame(PresShell* aPresShell,
+                                      ComputedStyle* aStyle) {
+  return new (aPresShell) nsRubyTextFrame(aStyle, aPresShell->GetPresContext());
+}
+
+//----------------------------------------------------------------------
+
+// nsRubyTextFrame Method Implementations
+// ======================================
+
+/* virtual */
+bool nsRubyTextFrame::CanContinueTextRun() const { return false; }
+
+#ifdef DEBUG_FRAME_DUMP
+nsresult nsRubyTextFrame::GetFrameName(nsAString& aResult) const {
+  return MakeFrameName(u"RubyText"_ns, aResult);
+}
+#endif
+
+/* virtual */
+void nsRubyTextFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
+                                       const nsDisplayListSet& aLists) {
+  if (IsCollapsed()) {
+    return;
+  }
+
+  nsRubyContentFrame::BuildDisplayList(aBuilder, aLists);
+}
+
+/* virtual */
+void nsRubyTextFrame::Reflow(nsPresContext* aPresContext,
+                             ReflowOutput& aDesiredSize,
+                             const ReflowInput& aReflowInput,
+                             nsReflowStatus& aStatus) {
+  // Even if we want to hide this frame, we have to reflow it first.
+  // If we leave it dirty, changes to its content will never be
+  // propagated to the ancestors, then it won't be displayed even if
+  // the content is no longer the same, until next reflow triggered by
+  // some other change. In general, we always reflow all the frames we
+  // created. There might be other problems if we don't do that.
+  nsRubyContentFrame::Reflow(aPresContext, aDesiredSize, aReflowInput, aStatus);
+
+  if (IsCollapsed()) {
+    // Reset the ISize. The BSize is not changed so that it won't
+    // affect vertical positioning in unexpected way.
+    WritingMode lineWM = aReflowInput.mLineLayout->GetWritingMode();
+    aDesiredSize.ISize(lineWM) = 0;
+    aDesiredSize.SetOverflowAreasToDesiredBounds();
+  }
+}
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 45, $0.25):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -RIn "class nsRubyContentFrame" -n layout/generic | head
+sed -n '1,220p' layout/generic/nsRubyContentFrame.h
+sed -n '1,260p' layout/generic/nsRubyContentFrame.cpp
+```
+
+Tool:
+<returncode>
+0
+<output>
+layout/generic/RubyUtils.h:20:class nsRubyContentFrame;
+layout/generic/nsRubyContentFrame.h:14:class nsRubyContentFrame : public nsInlineFrame {
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* base class for ruby rendering objects that directly contain content */
+
+#ifndef nsRubyContentFrame_h___
+#define nsRubyContentFrame_h___
+
+#include "nsInlineFrame.h"
+
+class nsRubyContentFrame : public nsInlineFrame {
+ public:
+  NS_DECL_ABSTRACT_FRAME(nsRubyContentFrame)
+
+  // Indicates whether this is an "intra-level whitespace" frame, i.e.
+  // an anonymous frame that was created to contain non-droppable
+  // whitespaces directly inside a ruby level container. This impacts
+  // ruby pairing behavior.
+  // See http://dev.w3.org/csswg/css-ruby/#anon-gen-interpret-space
+  bool IsIntraLevelWhitespace() const;
+
+ protected:
+  nsRubyContentFrame(ComputedStyle* aStyle, nsPresContext* aPresContext,
+                     ClassID aID)
+      : nsInlineFrame(aStyle, aPresContext, aID) {}
+};
+
+#endif /* nsRubyContentFrame_h___ */
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* base class for ruby rendering objects that directly contain content */
+
+#include "nsRubyContentFrame.h"
+
+#include "mozilla/ComputedStyle.h"
+#include "nsCSSAnonBoxes.h"
+#include "nsPresContext.h"
+
+using namespace mozilla;
+
+//----------------------------------------------------------------------
+
+// nsRubyContentFrame Method Implementations
+// ======================================
+
+bool nsRubyContentFrame::IsIntraLevelWhitespace() const {
+  auto pseudoType = Style()->GetPseudoType();
+  if (pseudoType != PseudoStyleType::rubyBase &&
+      pseudoType != PseudoStyleType::rubyText) {
+    return false;
+  }
+
+  nsIFrame* child = mFrames.OnlyChild();
+  return child && child->GetContent()->TextIsOnlyWhitespace();
+}
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 46, $0.26):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+mkdir -p $RESULTS/before/layout/base $RESULTS/after/layout/base
+cp layout/base/nsCSSFrameConstructor.cpp $RESULTS/before/layout/base/
+cp layout/base/nsCSSFrameConstructor.cpp $RESULTS/after/layout/base/
+perl -0777 -pe 's/\} else if \(LayoutFrameType::RubyTextContainer == frameType\) \{\n    newFrame = 
+NS_NewRubyTextContainerFrame\(mPresShell, computedStyle\);\n    newFrame->Init\(content, aParentFrame, aFrame\);\n  \} else
+\{/} else if (LayoutFrameType::RubyTextContainer == frameType) {\n    newFrame = NS_NewRubyTextContainerFrame(mPresShell, 
+computedStyle);\n    newFrame->Init(content, aParentFrame, aFrame);\n  } else if (LayoutFrameType::RubyBase == frameType) 
+{\n    newFrame = NS_NewRubyBaseFrame(mPresShell, computedStyle);\n    newFrame->Init(content, aParentFrame, aFrame);\n  } 
+else if (LayoutFrameType::RubyText == frameType) {\n    newFrame = NS_NewRubyTextFrame(mPresShell, computedStyle);\n    
+newFrame->Init(content, aParentFrame, aFrame);\n  } else {/s' -i $RESULTS/after/layout/base/nsCSSFrameConstructor.cpp
+cd $RESULTS && diff -u before/layout/base/nsCSSFrameConstructor.cpp after/layout/base/nsCSSFrameConstructor.cpp > 
+patch.diff
+wc -l patch.diff
+sed -n '1,120p' patch.diff
+```
+
+Tool:
+<returncode>
+0
+<output>
+15 patch.diff
+--- before/layout/base/nsCSSFrameConstructor.cpp        2026-10-28 19:15:55.293104232 +0000
++++ after/layout/base/nsCSSFrameConstructor.cpp 2026-10-28 19:15:55.313104269 +0000
+@@ -8037,6 +8037,12 @@
+   } else if (LayoutFrameType::RubyTextContainer == frameType) {
+     newFrame = NS_NewRubyTextContainerFrame(mPresShell, computedStyle);
+     newFrame->Init(content, aParentFrame, aFrame);
++  } else if (LayoutFrameType::RubyBase == frameType) {
++    newFrame = NS_NewRubyBaseFrame(mPresShell, computedStyle);
++    newFrame->Init(content, aParentFrame, aFrame);
++  } else if (LayoutFrameType::RubyText == frameType) {
++    newFrame = NS_NewRubyTextFrame(mPresShell, computedStyle);
++    newFrame->Init(content, aParentFrame, aFrame);
+   } else {
+     MOZ_CRASH("unexpected frame type");
+   }
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 47, $0.27):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+grep -n "NS_NewRubyBaseFrame" -n layout/base/nsCSSFrameConstructor.cpp | head
+grep -n "NS_NewRubyTextFrame" -n layout/base/nsCSSFrameConstructor.cpp | head
+head -n 40 $RESULTS/after/layout/base/nsCSSFrameConstructor.cpp | sed -n '1,40p'
+
+```
+
+Tool:
+<returncode>
+0
+<output>
+4392:          ToCreationFunc(NS_NewRubyBaseFrame),
+8620:        {{ToCreationFunc(NS_NewRubyBaseFrame),
+4406:          ToCreationFunc(NS_NewRubyTextFrame),
+8634:        {{ToCreationFunc(NS_NewRubyTextFrame),
+/* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=8 sts=2 et sw=2 tw=80: */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/*
+ * construction of a frame tree that is nearly isomorphic to the content
+ * tree and updating of that tree in response to dynamic changes
+ */
+
+#include "nsCSSFrameConstructor.h"
+
+#include "ActiveLayerTracker.h"
+#include "ChildIterator.h"
+#include "RetainedDisplayListBuilder.h"
+#include "RubyUtils.h"
+#include "StickyScrollContainer.h"
+#include "mozilla/AutoRestore.h"
+#include "mozilla/ComputedStyleInlines.h"
+#include "mozilla/DebugOnly.h"
+#include "mozilla/ErrorResult.h"
+#include "mozilla/Likely.h"
+#include "mozilla/LinkedList.h"
+#include "mozilla/ManualNAC.h"
+#include "mozilla/MemoryReporting.h"
+#include "mozilla/PresShell.h"
+#include "mozilla/PresShellInlines.h"
+#include "mozilla/PrintedSheetFrame.h"
+#include "mozilla/ProfilerLabels.h"
+#include "mozilla/ProfilerMarkers.h"
+#include "mozilla/RestyleManager.h"
+#include "mozilla/SVGGradientFrame.h"
+#include "mozilla/ScopeExit.h"
+#include "mozilla/ScrollContainerFrame.h"
+#include "mozilla/ServoBindings.h"
+#include "mozilla/ServoStyleSetInlines.h"
+#include "mozilla/StaticPrefs_browser.h"
+#include "mozilla/StaticPrefs_layout.h"
+#include "mozilla/StaticPrefs_mathml.h"
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 48, $0.28):
+```
+RESULTS=/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry
+cat > $RESULTS/answer.md << 'ANSWEREOF'
+## Anchoring frame
+frame: #1
+file:line: layout/base/nsCSSFrameConstructor.cpp:8053
+source line:   // frame class's Init() if the bits are belong to specific group.
+
+## Violated condition
+proposition: In nsCSSFrameConstructor::CreateContinuingFrame, `frameType = aFrame->Type()` is a LayoutFrameType that this 
+function knows how to create a continuation for (i.e. execution does not reach the final `else { MOZ_CRASH("unexpected 
+frame type"); }`).
+reported failure: MOZ_CRASH("unexpected frame type")
+what the report's values imply: no address/index/size values were provided; the report tells us we hit the `unexpected 
+frame type` crash in CreateContinuingFrame, meaning `aFrame->Type()` was not any of the explicitly-handled LayoutFrameType 
+cases.
+what was invalid but not visible at the crash line: the specific `LayoutFrameType` value of `aFrame` (e.g. RubyBase / 
+RubyText) that was passed into CreateContinuingFrame by the reflow code.
+
+## Where it should have been established
+file: layout/base/nsCSSFrameConstructor.cpp
+function: nsCSSFrameConstructor::CreateContinuingFrame
+line: 7934-8042 (frame-type dispatch)
+why it fails: reflow can request continuations for additional splittable frame types (notably ruby leaf frames like 
+LayoutFrameType::RubyBase and LayoutFrameType::RubyText, which are nsRubyContentFrame subclasses), but 
+CreateContinuingFrame did not have cases to construct those continuation frames, so it fell into the default crash.
+
+## Explanation
+During block/column reflow, nsBlockFrame::CreateContinuationFor calls FrameConstructor::CreateContinuingFrame when a child 
+frame is incomplete and needs a next-in-flow. CreateContinuingFrame switches on `aFrame->Type()` to decide which frame 
+constructor to call. For ruby leaf frames (RubyBase/RubyText), that switch previously had no case, so the code reached the 
+default `MOZ_CRASH("unexpected frame type")` and aborted.
+
+## Patch summary
+Teach nsCSSFrameConstructor::CreateContinuingFrame how to create continuations for LayoutFrameType::RubyBase and 
+LayoutFrameType::RubyText by constructing nsRubyBaseFrame / nsRubyTextFrame and Init()ing them like other inline frames.
+
+## Where the patch executes
+The new code executes inside nsCSSFrameConstructor::CreateContinuingFrame before the point where the condition becomes 
+false (the default MOZ_CRASH case). It runs as soon as `frameType` is computed, and handles the previously-unhandled frame 
+types in time to avoid the crash.
+
+## Why a fix at the crash site would not work
+A guard at the crash site that merely avoids crashing (e.g. returning null) would leave reflow without the required 
+continuation frame and likely corrupt the frame tree or trigger later asserts/crashes. The correct fix is to create the 
+proper continuation frame type when asked.
+
+## Plan history
+Initial hypothesis (missing CreateContinuingFrame support for a splittable ruby leaf frame type) remained unchanged.
+ANSWEREOF
+cat $RESULTS/answer.md
+```
+
+Tool:
+<returncode>
+0
+<output>
+## Anchoring frame
+frame: #1
+file:line: layout/base/nsCSSFrameConstructor.cpp:8053
+source line:   // frame class's Init() if the bits are belong to specific group.
+
+## Violated condition
+proposition: In nsCSSFrameConstructor::CreateContinuingFrame, `frameType = aFrame->Type()` is a LayoutFrameType that this 
+function knows how to create a continuation for (i.e. execution does not reach the final `else { MOZ_CRASH("unexpected 
+frame type"); }`).
+reported failure: MOZ_CRASH("unexpected frame type")
+what the report's values imply: no address/index/size values were provided; the report tells us we hit the `unexpected 
+frame type` crash in CreateContinuingFrame, meaning `aFrame->Type()` was not any of the explicitly-handled LayoutFrameType 
+cases.
+what was invalid but not visible at the crash line: the specific `LayoutFrameType` value of `aFrame` (e.g. RubyBase / 
+RubyText) that was passed into CreateContinuingFrame by the reflow code.
+
+## Where it should have been established
+file: layout/base/nsCSSFrameConstructor.cpp
+function: nsCSSFrameConstructor::CreateContinuingFrame
+line: 7934-8042 (frame-type dispatch)
+why it fails: reflow can request continuations for additional splittable frame types (notably ruby leaf frames like 
+LayoutFrameType::RubyBase and LayoutFrameType::RubyText, which are nsRubyContentFrame subclasses), but 
+CreateContinuingFrame did not have cases to construct those continuation frames, so it fell into the default crash.
+
+## Explanation
+During block/column reflow, nsBlockFrame::CreateContinuationFor calls FrameConstructor::CreateContinuingFrame when a child 
+frame is incomplete and needs a next-in-flow. CreateContinuingFrame switches on `aFrame->Type()` to decide which frame 
+constructor to call. For ruby leaf frames (RubyBase/RubyText), that switch previously had no case, so the code reached the 
+default `MOZ_CRASH("unexpected frame type")` and aborted.
+
+## Patch summary
+Teach nsCSSFrameConstructor::CreateContinuingFrame how to create continuations for LayoutFrameType::RubyBase and 
+LayoutFrameType::RubyText by constructing nsRubyBaseFrame / nsRubyTextFrame and Init()ing them like other inline frames.
+
+## Where the patch executes
+The new code executes inside nsCSSFrameConstructor::CreateContinuingFrame before the point where the condition becomes 
+false (the default MOZ_CRASH case). It runs as soon as `frameType` is computed, and handles the previously-unhandled frame 
+types in time to avoid the crash.
+
+## Why a fix at the crash site would not work
+A guard at the crash site that merely avoids crashing (e.g. returning null) would leave reflow without the required 
+continuation frame and likely corrupt the frame tree or trigger later asserts/crashes. The correct fix is to create the 
+proper continuation frame type when asked.
+
+## Plan history
+Initial hypothesis (missing CreateContinuingFrame support for a splittable ruby leaf frame type) remained unchanged.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+mini-swe-agent (step 49, $0.29):
+```
+echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+```
+
+Tool:
+<returncode>
+-1
+<output>
+
+<exception_info>
+action was not executed
+
+Exit:
+
+Saved trajectory to '/data/FaultLocalizationIndustry/agent_results/bug_1978487_v4retry/trajectory.json'
